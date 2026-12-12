@@ -1,7 +1,7 @@
 {
   "team": "loomline",
   "workspace": "workspace/app",
-  "agent_command": "opencode run \"$(cat {prompt_file})\"",
+  "agent_command": "opencode run --auto -m {model} \"$(cat {prompt_file})\"",
   "models": {
     "analyst": "free/qwen3-coder",
     "architect": "free/qwen3-coder",

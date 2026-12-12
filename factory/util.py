@@ -36,11 +36,12 @@ def slug(text: str, limit: int = 40) -> str:
 def run(cmd: str, cwd: Path, timeout: int = 900, env: dict | None = None) -> tuple[int, str]:
     """Run a shell command. Returns (exit code, combined output). Never raises."""
     merged = dict(os.environ)
+    merged["PWD"] = str(cwd)  # some tools (OpenCode) read the folder from PWD, not from the process
     if env:
         merged.update(env)
     try:
         p = subprocess.run(
-            cmd, cwd=str(cwd), shell=True, env=merged,
+            cmd, cwd=str(cwd), shell=True, env=merged, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=timeout, text=True, errors="replace",
         )

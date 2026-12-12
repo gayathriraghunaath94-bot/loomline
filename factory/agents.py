@@ -18,20 +18,20 @@ ROLE_DIR = ROOT / "agents"
 
 def write_harness_config(workspace: Path, model: str, meter_port: int) -> None:
     """Point OpenCode at the meter. The file sits in the app folder but is git-excluded,
-    so it never reaches a commit. Format follows opencode.ai/docs/providers (Custom)."""
+    so it never reaches a commit. Format checked against OpenCode 1.19 (`opencode models`)."""
     provider, _, model_id = model.partition("/")
     cfg = {
         "$schema": "https://opencode.ai/config.json",
         "model": model,
-        "providers": {
+        "provider": {
             provider: {
+                "npm": "@ai-sdk/openai-compatible",
                 "name": "Free models via the Loomline meter",
-                "env": ["LOOMLINE_METER_KEY"],
-                "package": "@opencode/ai/providers/openai-compatible",
-                "settings": {
+                "options": {
                     "baseURL": f"http://127.0.0.1:{meter_port}/v1",
-                    "models": {model_id: {"name": model_id}},
+                    "apiKey": "{env:LOOMLINE_METER_KEY}",
                 },
+                "models": {model_id: {"name": model_id}},
             }
         },
     }

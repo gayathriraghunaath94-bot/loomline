@@ -87,7 +87,7 @@ def cmd_preflight(args):
         if shutil.which("opencode") and (ws / ".git").exists():
             from .agents import write_harness_config
             write_harness_config(ws, cfg["models"]["builder"], cfg["meter_port"])
-            code, out = run('opencode run "Reply with the single word OK"', ws, timeout=240,
+            code, out = run(f'opencode run --auto -m {cfg["models"]["builder"]} "Reply with the single word OK"', ws, timeout=240,
                             env={"LOOMLINE_METER_KEY": "metered"})
             check("OpenCode runs a prompt through the meter", code == 0 and "OK" in out.upper(),
                   out.strip().splitlines()[-1][:100] if out.strip() else f"exit {code}")

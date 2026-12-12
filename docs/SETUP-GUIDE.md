@@ -41,51 +41,63 @@ A gate (tests + checkers) decides what ships, not a person.
 
 ---
 
-## Part B. Install the tools (about 45 minutes)
+## Part B. Install the tools (about 30 minutes)
 
-### Step 1. Homebrew (installs everything else)
+Homebrew no longer supports Intel Macs, so on an Intel Mac everything goes into a folder in your home
+directory (`~/.local`). That needs no admin password. On an Apple Silicon Mac you can use
+`brew install node@22 pnpm gh` and `brew install --cask docker` instead of steps 1-3.
 
-```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-```
+### Step 1. Node 22 (from nodejs.org)
 
-It asks for your Mac password (typing shows nothing; that is normal). At the end it may print two
-"Next steps" lines starting with `echo` or `eval`: copy and run them.
-**Check:** `brew --version` prints a version.
-
-### Step 2. Node 22, pnpm 10, GitHub CLI
+Find the file name of the latest Node 22 for your chip: `darwin-x64` (Intel) or `darwin-arm64` (Apple Silicon).
 
 ```bash
-brew install node@22 pnpm gh
+curl -fsSL https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt | grep darwin-x64.tar.gz
+```
+
+Download it, check it, and unpack it (replace the version number with the one you saw):
+
+```bash
+cd ~/Downloads && curl -fsSLO https://nodejs.org/dist/latest-v22.x/node-v22.24.0-darwin-x64.tar.gz && curl -fsSL https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt | grep darwin-x64.tar.gz | shasum -a 256 -c -
 ```
 
 ```bash
-brew link --overwrite node@22
+mkdir -p ~/.local && tar -xzf node-v22.24.0-darwin-x64.tar.gz -C ~/.local && mv ~/.local/node-v22.24.0-darwin-x64 ~/.local/node
 ```
 
-**Check:** `node -v` shows v22 or later; `pnpm -v` shows 10 or later; `gh --version` prints a version.
-If pnpm is older than 10: `npm install -g pnpm@10`.
+Tell Terminal where to find it, then close and reopen Terminal:
 
-### Step 3. Docker Desktop (runs the database)
+```bash
+echo 'export PATH="$HOME/.local/node/bin:$HOME/.local/bin:$PATH"' >> ~/.zshrc
+```
 
-Download Docker Desktop for Mac from docker.com. This Mac has an **Intel** chip, so pick the Intel download
-(Apple menu → About This Mac tells you). Open it once and leave it running.
+**Check:** `node -v` shows v22 or later.
+
+### Step 2. pnpm 10 and OpenCode (the coding agent the factory drives)
+
+```bash
+npm install -g pnpm@10 opencode-ai
+```
+
+**Check:** `pnpm -v` shows 10 or later; `opencode --version` prints a version.
+
+### Step 3. GitHub CLI
+
+Download `gh_<version>_macOS_amd64.zip` (Intel) or `_arm64.zip` from github.com/cli/cli/releases, unzip it,
+and copy the `gh` file from its `bin` folder into `~/.local/bin` (Finder: `Cmd+Shift+G`, type `~/.local/bin`).
+**Check:** `gh --version` prints a version.
+
+### Step 4. Docker Desktop (runs the database)
+
+Download Docker Desktop from docker.com. Pick **Mac with Intel chip** or **Apple chip** (Apple menu → About This
+Mac tells you). Open the `.dmg`, drag Docker to Applications, open it, accept its terms and let it finish
+setting up (it asks for your Mac password once). Leave it running.
 
 ```bash
 docker run --rm postgres:17-alpine postgres --version
 ```
 
 **Check:** prints `postgres (PostgreSQL) 17...`.
-
-### Step 4. OpenCode (the coding agent the factory drives)
-
-Follow the install command on opencode.ai. One way that works with the Node you just installed:
-
-```bash
-npm install -g opencode-ai
-```
-
-**Check:** `opencode --version` prints a version.
 
 ### Step 5. A browser for testing
 
@@ -269,9 +281,9 @@ gh repo create loomline --public --source . --push --description "A software fac
 
 | You see | Do this |
 |---|---|
-| `command not found: brew` after installing | Close and reopen Terminal, or run the two "Next steps" lines Homebrew printed. |
+| `command not found: node` (or pnpm, gh, opencode) | Close and reopen Terminal so it reads `~/.zshrc`. Check that file has the `export PATH=...` line from step 1. |
 | preflight: `Docker is running FAIL` | Open Docker Desktop and wait until it says it is running. |
 | preflight: `model answers through the meter FAIL` | Check `LLM_BASE_URL` ends in `/v1` (most providers) and the model name in `config/factory.json` exists at that provider. |
-| preflight: `OpenCode runs a prompt FAIL` | Run `opencode` once by itself in `workspace/app` and read the error. The provider settings OpenCode reads are written to `workspace/app/opencode.json`; check their format against opencode.ai/docs/providers and adjust `write_harness_config` in `factory/agents.py`. |
+| preflight: `OpenCode runs a prompt FAIL` | Run `opencode` once by itself in `workspace/app` and read the error. The provider settings OpenCode reads are written to `workspace/app/opencode.json`; `python3 -m unittest tests.test_opencode_chain` tests OpenCode against a fake model on your machine. |
 | `pnpm install` fails with 401 | The registry token in `~/.npmrc` is missing or wrong (step 8). |
 | Tile on the big screen is red (STALLED) | The factory process stopped. Restart it with `--restart`. |

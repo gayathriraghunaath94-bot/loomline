@@ -15,7 +15,8 @@ DEFAULTS = {
     "workspace": "workspace/app",
     # How an agent is called. {model} and {prompt_file} are filled in for each call.
     # Swap the harness here (one line) if you move from OpenCode to another tool.
-    "agent_command": "opencode run --model {model} \"$(cat {prompt_file})\"",
+    # --auto lets OpenCode act without stopping to ask (nobody is there to click "allow").
+    "agent_command": "opencode run --auto -m {model} \"$(cat {prompt_file})\"",
     "agent_timeout_sec": 1500,
     # Which model each role uses. Names are <provider>/<model> as the harness expects.
     "models": {
