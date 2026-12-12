@@ -28,7 +28,7 @@ from .desk import Desk
 from .reporter import Reporter
 from .repo import Repo, count_tests, failure_digest
 from .state import State
-from .util import extract_json, run, slug, tail, write
+from .util import extract_json, run, slug, stamp, tail, write
 
 
 class Line:
@@ -54,6 +54,9 @@ class Line:
             return True, f"(no {key} command)"
         self.state.log(f"Gate: {key} -> {cmd}")
         code, out = run(cmd, self.repo.path, timeout=timeout, env={"CI": "1"})
+        gates = self.state.run_dir / "gates"
+        gates.mkdir(exist_ok=True)
+        write(gates / f"{stamp().replace(':', '')[-6:]}-{key}.log", f"$ {cmd}\nexit {code}\n\n{out}")
         return code == 0, out
 
     def ask_json(self, role: str, station: str, task: str, log_dir: Path) -> dict | None:
@@ -139,11 +142,20 @@ class Line:
             if f.startswith("factory-logs") or f in ("opencode.json",):
                 continue
             name = Path(f).name
-            if ".test." in name or ".spec." in name or "/e2e/" in f"/{f}":
-                src = self.repo.path / f
-                if src.is_file():
-                    write(sealed_dir / f, src.read_text())
-                    sealed.append(f)
+            src = self.repo.path / f
+            if not src.is_file() or not (".test." in name or ".spec." in name or "/e2e/" in f"/{f}"):
+                continue
+            target = f
+            if self.repo.git(f"ls-files --error-unmatch {json.dumps(f)}")[0] == 0:
+                # The test author edited one of the app's own test files. Never seal over it: keep the
+                # edited copy as a new acceptance file beside it, and the original file stays untouched.
+                stem, _, ext = name.partition(".test.") if ".test." in name else name.partition(".spec.")
+                target = str(Path(f).with_name(f"{stem}.acceptance.test.{ext}"))
+                self.state.log(f"Test author edited {f}; sealed as {target}, original kept as it was")
+            if (self.repo.path / target).exists() and target != f:
+                continue  # never overwrite a file that is already in the app
+            write(sealed_dir / target, src.read_text())
+            sealed.append(target)
         self.clean_tree()
         write(log_dir / "sealed-tests.txt", "\n".join(sealed) or "(none)")
         self.state.log(f"Sealed {len(sealed)} acceptance test file(s)")
@@ -157,7 +169,7 @@ class Line:
         for f in sealed:
             code, _ = self.repo.git(f"ls-files --error-unmatch {json.dumps(f)}")
             if code == 0:
-                self.repo.git(f"checkout -- {json.dumps(f)}")
+                self.repo.git(f"checkout -- {json.dumps(f)}")  # sealed files are new now; kept as a safety net
             else:
                 (self.repo.path / f).unlink(missing_ok=True)
 
