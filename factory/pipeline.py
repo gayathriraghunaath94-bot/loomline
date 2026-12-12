@@ -316,6 +316,9 @@ class Line:
         return restored
 
     def design_check(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
+        if not self.cfg.get("design_review", True):
+            self.state.log("Design QA skipped: turned off in the config (design_review: false)")
+            return True, ""
         changed = self.repo.changed_files()
         visual = [f for f in changed if re.search(r"\.(tsx|jsx|css|scss|html|svg)$", f) or "/web/" in f"/{f}"]
         if not visual and not spec.get("ui_changes"):

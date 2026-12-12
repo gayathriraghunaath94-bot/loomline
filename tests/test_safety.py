@@ -431,6 +431,16 @@ class ModelErrorsInPlainWords(unittest.TestCase):
 
 
 class UiAndUxReviewers(unittest.TestCase):
+    def test_can_be_turned_off(self):
+        work = git_repo()
+        line = make_line(work)
+        line.cfg["design_review"] = False
+        (work / "src" / "page.tsx").write_text("export const P = () => null;\n")
+        def ask_json(*a, **k):
+            raise AssertionError("no reviewer should run")
+        line.ask_json = ask_json
+        self.assertEqual(line.design_check({"ui_changes": ["new page"]}, work), (True, ""))
+
     def test_both_review_the_screens_at_the_same_time(self):
         import time as _t
         import factory.pipeline as pl
@@ -611,6 +621,18 @@ class ScreenForgetsStages(unittest.TestCase):
             self.assertEqual(got, ["heartbeat", "pipeline", "heartbeat"])
         finally:
             srv.shutdown()
+
+
+class NpmTokenPlaceholders(unittest.TestCase):
+    def test_placeholder_in_docs_is_fine_but_a_real_token_is_caught(self):
+        from factory.repo import Repo
+        work = git_repo()
+        repo = Repo(work, {"name": "t", "email": "t@example.com"})
+        (work / "README.md").write_text("Add this line:\n  //npm.example.com/:_authToken=<YOUR_TOKEN>\n"
+                                        "or  //npm.example.com/:_authToken=${NPM_TOKEN}\n")
+        self.assertEqual(repo.secret_scan(["README.md"]), [])
+        (work / "README.md").write_text("//npm.example.com/:_authToken=abcd1234efgh5678ijkl\n")
+        self.assertEqual(repo.secret_scan(["README.md"]), ["README.md: possible npm registry token"])
 
 
 if __name__ == "__main__":

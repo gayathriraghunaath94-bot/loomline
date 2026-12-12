@@ -19,6 +19,7 @@ DEFAULTS = {
     "agent_command": "opencode run --auto -m {model} \"$(cat {prompt_file})\"",
     # stop an agent when nothing has moved to or from the model for this long (it is hung, not thinking)
     "agent_idle_sec": 360,
+    "design_review": True,
     "agent_timeout_sec": 1500,
     # The event model holds 131,072 tokens; OpenCode trims its memory before reaching this.
     "context_window": 131072,

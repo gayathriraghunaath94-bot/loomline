@@ -19,7 +19,7 @@ SECRET_PATTERNS = [
     (r"\bft_[A-Za-z0-9]{12,}\b", "Factory Floor token"),
     (r"\bllm_[A-Za-z0-9]{20,}\b", "event model token"),
     (r"\bgithub_pat_[A-Za-z0-9_]{30,}\b", "GitHub token"),
-    (r"_authToken\s*=\s*\S+", "npm registry token"),
+    (r"_authToken\s*=\s*(?![<$\{])[^\s<>'\"`]{8,}", "npm registry token"),  # not placeholders like <YOUR_TOKEN> or ${NPM_TOKEN}
     (r"(?i)(password|secret|api[_-]?key)\s*[:=]\s*['\"][^'\"\s]{8,}['\"]", "hard-coded secret"),
 ]
 
