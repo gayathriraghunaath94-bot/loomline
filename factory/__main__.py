@@ -95,7 +95,8 @@ def cmd_preflight(args):
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=60) as r:
                 reply = json.loads(r.read())
-            check(f"model '{model}' answers through the meter", True,
+            answered = ", ".join(state.snapshot()["usage"]["by_model"]) or model
+            check(f"model '{answered}' answers through the meter", True,
                   f"{state.snapshot()['usage']['llm_calls']} call metered")
         except urllib.error.HTTPError as e:
             check(f"model '{model}' answers through the meter", False,
