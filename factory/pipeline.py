@@ -274,6 +274,11 @@ class Line:
         write(log_dir / "design-qa.json", json.dumps(qa, indent=2))
         if qa.get("skipped"):
             self.state.log("Design QA: " + qa["skipped"])
+        shots = sorted((log_dir / "screens").glob("*.png"))
+        if shots:  # shown on the control screen
+            base = self.repo.path / "factory-logs"
+            self.state.set(screens=[str(p.relative_to(base)) for p in shots][:12])
+            self.state.log(f"Design QA took {len(shots)} screenshot(s)")
         ui_rules = "\n".join(str(p.relative_to(self.repo.path)) for p in self.repo.ui_rule_files()) or "none found"
         verdict = self.ask_json("design_qa", "design-qa",
                                 f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Browser check results\n\n"
