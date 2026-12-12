@@ -66,7 +66,9 @@ def cmd_preflight(args):
     check("Docker is running", code == 0, "open Docker Desktop" if code else "")
 
     for key in ("LLM_BASE_URL", "LLM_API_KEY", "FLOOR_URL", "FLOOR_TOKEN", "GITHUB_TOKEN"):
-        check(f".env has {key}", bool(os.environ.get(key)), "fill it in .env" if not os.environ.get(key) else "")
+        val = os.environ.get(key, "")
+        ok = bool(val) and "SERVER" not in val
+        check(f".env has {key}", ok, "" if ok else f"run: python3 scripts/set_secret.py {key}")
 
     # model through the meter: proves the OpenAI-compatible switch works
     state = State(ROOT / "runs" / "preflight", STAGES)
