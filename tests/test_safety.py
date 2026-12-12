@@ -401,5 +401,33 @@ class ReadableDecisions(unittest.TestCase):
         self.assertEqual(option_text("Keep it pinned", opts), "Keep it pinned")
 
 
+class ModelErrorsInPlainWords(unittest.TestCase):
+    def test_wrong_token_is_explained(self):
+        from factory import meter
+
+        class Upstream(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(401); self.send_header("Content-Length", "2"); self.end_headers()
+                self.wfile.write(b"{}")
+        up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        state = State(Path(tempfile.mkdtemp()), STAGES)
+        m = meter.start(f"http://127.0.0.1:{up.server_address[1]}/v1", "llm_wrong", state, 0)
+        try:
+            import urllib.request, urllib.error
+            req = urllib.request.Request(f"http://127.0.0.1:{m.server_address[1]}/v1/chat/completions",
+                                         data=b'{"model":"m","messages":[]}', headers={"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=10)
+            self.assertEqual(ctx.exception.code, 401)
+            self.assertIn("starting with llm_", (state.run_dir / "events.log").read_text())
+        finally:
+            m.shutdown(); up.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

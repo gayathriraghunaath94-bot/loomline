@@ -20,6 +20,7 @@ import sys
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -87,6 +88,9 @@ def cmd_preflight(args):
                 reply = json.loads(r.read())
             check(f"model '{model}' answers through the meter", True,
                   f"{state.snapshot()['usage']['llm_calls']} call metered")
+        except urllib.error.HTTPError as e:
+            check(f"model '{model}' answers through the meter", False,
+                  meter.MODEL_ERRORS.get(e.code, f"HTTP {e.code}: {str(e)[:100]}"))
         except Exception as e:  # noqa: BLE001
             check(f"model '{model}' answers through the meter", False, str(e)[:120])
         if shutil.which("opencode") and (ws / ".git").exists():

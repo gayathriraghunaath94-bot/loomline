@@ -32,6 +32,11 @@ def _read_usage(payload: dict):
 RETRY_CODES = (429, 502, 503, 504)  # the event's model server: "a GPU is restarting or busy, wait 10-20 s"
 RETRY_WAIT = [10, 20, 30, 45]
 RETRIES = len(RETRY_WAIT)
+# The organisers' guide, "If something goes wrong": what each answer means, in plain words.
+MODEL_ERRORS = {
+    401: "Model token wrong or missing (401). Check LLM_API_KEY in .env is the whole team token, starting with llm_",
+    404: "Model URL wrong (404). LLM_BASE_URL in .env must be the base URL from the organisers' email, ending in /v1",
+}
 
 
 def make_handler(upstream: str, api_key: str, state: State):
@@ -72,6 +77,8 @@ def make_handler(upstream: str, api_key: str, state: State):
                         break
                     except urllib.error.HTTPError as e:
                         resp = e
+                        if e.code in MODEL_ERRORS:
+                            state.log(MODEL_ERRORS[e.code])
                         if e.code not in RETRY_CODES or attempt == RETRIES:
                             break
                         state.log(f"Model server busy ({e.code}), retrying in {RETRY_WAIT[attempt]} s")
