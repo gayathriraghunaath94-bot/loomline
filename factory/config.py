@@ -22,6 +22,9 @@ DEFAULTS = {
     "agent_timeout_sec": 1500,
     # The event model holds 131,072 tokens; OpenCode trims its memory before reaching this.
     "context_window": 131072,
+    # The team OpenRouter credit: used when the event model fails, hangs or cuts a reply off.
+    "backup_model": "deepseek/deepseek-v4.1-flash",
+    "backup_first": False,
     # Which model each role uses. Names are <provider>/<model> as the harness expects.
     "models": {
         "analyst": "event/qwen3-coder-next",

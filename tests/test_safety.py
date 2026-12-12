@@ -521,5 +521,68 @@ class CutOffReplies(unittest.TestCase):
             m.shutdown(); up.shutdown()
 
 
+class BackupModel(unittest.TestCase):
+    def fake(self, status, seen):
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((body["model"], self.headers.get("Authorization")))
+                out = json.dumps({"choices": [{"message": {"content": "ok"}}],
+                                  "usage": {"prompt_tokens": 5, "completion_tokens": 1}}).encode()
+                self.send_response(status); self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    def ask(self, m):
+        import urllib.request
+        req = urllib.request.Request(f"http://127.0.0.1:{m.server_address[1]}/v1/chat/completions",
+                                     data=b'{"model":"qwen3-coder-next","messages":[]}',
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status
+
+    def test_a_failing_event_model_falls_back_and_stays_on_backup(self):
+        from factory import meter
+        old = meter.RETRY_WAIT
+        meter.RETRY_WAIT = [0, 0, 0, 0]
+        event_seen, backup_seen = [], []
+        event, backup = self.fake(503, event_seen), self.fake(200, backup_seen)
+        state = State(Path(tempfile.mkdtemp()), STAGES)
+        m = meter.start(f"http://127.0.0.1:{event.server_address[1]}/v1", "llm_x", state, 0,
+                        {"name": "OpenRouter", "base": f"http://127.0.0.1:{backup.server_address[1]}/v1",
+                         "key": "sk-or-test", "model": "deepseek/deepseek-v4.1-flash"})
+        try:
+            self.assertEqual(self.ask(m), 200)
+            self.assertEqual(backup_seen, [("deepseek/deepseek-v4.1-flash", "Bearer sk-or-test")])
+            tries = len(event_seen)
+            self.assertEqual(self.ask(m), 200)  # the breaker is open: straight to the backup
+            self.assertEqual(len(event_seen), tries)
+            self.assertIn("using OpenRouter for 10 min", (state.run_dir / "events.log").read_text())
+            self.assertIn("deepseek/deepseek-v4.1-flash", state.snapshot()["usage"]["by_model"])
+        finally:
+            meter.RETRY_WAIT = old
+            m.shutdown(); event.shutdown(); backup.shutdown()
+
+    def test_a_healthy_event_model_is_used_first(self):
+        from factory import meter
+        event_seen, backup_seen = [], []
+        event, backup = self.fake(200, event_seen), self.fake(200, backup_seen)
+        state = State(Path(tempfile.mkdtemp()), STAGES)
+        m = meter.start(f"http://127.0.0.1:{event.server_address[1]}/v1", "llm_x", state, 0,
+                        {"name": "OpenRouter", "base": f"http://127.0.0.1:{backup.server_address[1]}/v1",
+                         "key": "sk-or-test", "model": "deepseek/deepseek-v4.1-flash"})
+        try:
+            self.assertEqual(self.ask(m), 200)
+            self.assertEqual(event_seen, [("qwen3-coder-next", "Bearer llm_x")])
+            self.assertEqual(backup_seen, [])
+        finally:
+            m.shutdown(); event.shutdown(); backup.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,5 +27,7 @@
   "watch_issues": true,
   "done_after_first_ship": true,
   "context_window": 131072,
-  "ask_humans": false
+  "ask_humans": false,
+  "backup_model": "deepseek/deepseek-v4.1-flash",
+  "backup_first": false
 }

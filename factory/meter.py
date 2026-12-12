@@ -41,6 +41,8 @@ def idle_seconds(since: float = 0.0) -> float:
     return time.time() - max(_last_activity[0], since)
 
 
+BACKUP_MINUTES = 10
+_trip_lock = threading.Lock()
 RETRY_CODES = (429, 502, 503, 504)  # the event's model server: "a GPU is restarting or busy, wait 10-20 s"
 RETRY_WAIT = [10, 20, 30, 45]
 RETRIES = len(RETRY_WAIT)
@@ -51,8 +53,54 @@ MODEL_ERRORS = {
 }
 
 
-def make_handler(upstream: str, api_key: str, state: State):
+def _open(prov: dict, path: str, method: str, in_headers, body, state: State, quick: bool):
+    """Send one request to one provider, with its own retries. quick: a backup exists, so give up sooner."""
+    base = prov["base"].rstrip("/")
+    if path.startswith("/v1") and base.endswith("/v1"):
+        path = path[3:]
+    headers = {k: v for k, v in in_headers.items() if k.lower() not in HOP_HEADERS}
+    if prov.get("key"):
+        headers["Authorization"] = f"Bearer {prov['key']}"
+    headers["User-Agent"] = "loomline-factory/1.0"
+    req = urllib.request.Request(base + path, data=body, method=method, headers=headers)
+    waits = RETRY_WAIT[:1] if quick else RETRY_WAIT
+    for attempt in range(len(waits) + 1):
+        try:
+            # With a backup ready, a provider that has not started answering in 90 s counts as down.
+            return urllib.request.urlopen(req, timeout=90 if quick else 600)
+        except urllib.error.HTTPError as e:
+            if e.code in MODEL_ERRORS and not quick:
+                state.log(MODEL_ERRORS[e.code])
+            if e.code not in RETRY_CODES or attempt == len(waits):
+                return e
+            state.log(f"Model server busy ({e.code}), retrying in {waits[attempt]} s")
+            time.sleep(waits[attempt])
+
+
+def _route(providers: list) -> list:
+    """Providers in the order to try now: one that failed recently goes to the back for a while."""
+    now = time.time()
+    return sorted(providers, key=lambda p: (p.get("down_until", 0) > now, providers.index(p)))
+
+
+def _trip(providers: list, prov: dict, state: State, reason: str):
+    with _trip_lock:
+        if prov.get("down_until", 0) > time.time():
+            return
+        prov["down_until"] = time.time() + BACKUP_MINUTES * 60
+    other = next((p for p in providers if p is not prov), None)
+    state.log(f"{prov['name']} model unavailable ({reason}); using {other['name'] if other else 'none'} "
+              f"for {BACKUP_MINUTES} min, then trying {prov['name']} again")
+
+
+def make_handler(upstream: str, api_key: str, state: State, backup: dict | None = None):
     upstream = upstream.rstrip("/")
+    providers = [{"name": "event", "base": upstream, "key": api_key, "model": None}]
+    if backup and backup.get("base") and backup.get("key"):
+        providers.append({"name": backup.get("name", "backup"), "base": backup["base"], "key": backup["key"],
+                          "model": backup.get("model")})
+        if backup.get("first"):
+            providers.reverse()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -75,35 +123,38 @@ def make_handler(upstream: str, api_key: str, state: State):
                         body = json.dumps(req_json).encode()
                 except ValueError:
                     pass
-            path = self.path
-            if path.startswith("/v1") and upstream.endswith("/v1"):
-                path = path[3:]
-            headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            headers["User-Agent"] = "loomline-factory/1.0"
-            req = urllib.request.Request(upstream + path, data=body, method=method, headers=headers)
-            try:
-                for attempt in range(RETRIES + 1):
+            resp, used = None, model
+            for i, prov in enumerate(_route(providers)):
+                last = i == len(providers) - 1
+                send = body
+                if prov.get("model") and body:
                     try:
-                        resp = urllib.request.urlopen(req, timeout=600)
+                        j = json.loads(body); j["model"] = prov["model"]; send = json.dumps(j).encode()
+                    except ValueError:
+                        pass
+                try:
+                    resp = _open(prov, self.path, method, self.headers, send, state, quick=not last)
+                except Exception as e:  # noqa: BLE001 - this provider is down or silent
+                    resp = None
+                    reason = f"{type(e).__name__}"
+                else:
+                    code = resp.status if hasattr(resp, "status") else resp.code
+                    if code < 500 and code not in (401, 402, 403, 404, 429):
+                        used = prov.get("model") or model
                         break
-                    except urllib.error.HTTPError as e:
-                        resp = e
-                        if e.code in MODEL_ERRORS:
-                            state.log(MODEL_ERRORS[e.code])
-                        if e.code not in RETRY_CODES or attempt == RETRIES:
-                            break
-                        state.log(f"Model server busy ({e.code}), retrying in {RETRY_WAIT[attempt]} s")
-                        time.sleep(RETRY_WAIT[attempt])
-            except Exception as e:  # noqa: BLE001
-                msg = json.dumps({"error": {"message": f"meter could not reach provider: {e}"}}).encode()
+                    reason = f"HTTP {code}"
+                if not last:
+                    _trip(providers, prov, state, reason)
+            if resp is None:
+                msg = json.dumps({"error": {"message": "meter could not reach any model provider"}}).encode()
                 self.send_response(502)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(msg)))
                 self.end_headers()
                 self.wfile.write(msg)
                 return
+            model = used
+            current = prov
 
             self.send_response(resp.status if hasattr(resp, "status") else resp.code)
             ctype = resp.headers.get("Content-Type", "application/json")
@@ -120,6 +171,8 @@ def make_handler(upstream: str, api_key: str, state: State):
                         # End the reply cleanly so the agent sees it finish and can ask again,
                         # instead of waiting forever on a reply that will never complete.
                         state.log(f"Model reply cut off ({type(e).__name__}); ending it so the agent can retry")
+                        if len(providers) > 1:
+                            _trip(providers, current, state, "reply cut off")
                         break
                     if not chunk:
                         break
@@ -143,7 +196,7 @@ def make_handler(upstream: str, api_key: str, state: State):
                 touch()
                 if usage:
                     state.add_usage(model, *usage)
-                elif "chat/completions" in path or "responses" in path:
+                elif "chat/completions" in self.path or "responses" in self.path:
                     state.add_usage(model, 0, 0)
             else:
                 data = resp.read()
@@ -167,7 +220,7 @@ def make_handler(upstream: str, api_key: str, state: State):
     return Handler
 
 
-def start(upstream: str, api_key: str, state: State, port: int) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(upstream, api_key, state))
+def start(upstream: str, api_key: str, state: State, port: int, backup: dict | None = None) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(upstream, api_key, state, backup))
     threading.Thread(target=server.serve_forever, daemon=True, name="meter").start()
     return server

@@ -34,6 +34,14 @@ from .state import State
 from .util import ROOT, load_env, run, write
 
 
+def backup_model(cfg: dict) -> dict | None:
+    """The team OpenRouter credit as a backup (or first choice, if backup_first is set in the config)."""
+    if not (os.environ.get("OPENROUTER_BASE_URL") and os.environ.get("OPENROUTER_API_KEY")) or not cfg.get("backup_model"):
+        return None
+    return {"name": "OpenRouter", "base": os.environ["OPENROUTER_BASE_URL"], "key": os.environ["OPENROUTER_API_KEY"],
+            "model": cfg["backup_model"], "first": bool(cfg.get("backup_first"))}
+
+
 def _cfg(args) -> dict:
     if getattr(args, "_cfg", None):
         return args._cfg
@@ -77,7 +85,8 @@ def cmd_preflight(args):
     # model through the meter: proves the OpenAI-compatible switch works
     state = State(ROOT / "runs" / "preflight", STAGES)
     if os.environ.get("LLM_BASE_URL"):
-        server = meter.start(os.environ["LLM_BASE_URL"], os.environ.get("LLM_API_KEY", ""), state, cfg["meter_port"])
+        server = meter.start(os.environ["LLM_BASE_URL"], os.environ.get("LLM_API_KEY", ""), state, cfg["meter_port"],
+                     backup_model(cfg))
         model = cfg["models"]["builder"].split("/", 1)[-1]
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{cfg['meter_port']}/v1/chat/completions",
@@ -141,7 +150,8 @@ def cmd_run(args):
     else:
         reporter = _reporter(state)
     if os.environ.get("LLM_BASE_URL"):
-        meter.start(os.environ["LLM_BASE_URL"], os.environ.get("LLM_API_KEY", ""), state, cfg["meter_port"])
+        meter.start(os.environ["LLM_BASE_URL"], os.environ.get("LLM_API_KEY", ""), state, cfg["meter_port"],
+                     backup_model(cfg))
     dashboard.serve(cfg["dashboard_port"], Path(cfg["workspace"]), run_dir, background=True)
     print(f"Control screen: http://127.0.0.1:{cfg['dashboard_port']}")
     reporter.start_timer()
