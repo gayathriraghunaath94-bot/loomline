@@ -162,6 +162,8 @@ class ParsingTest(unittest.TestCase):
         self.assertEqual(count_tests(vitest), (41, 3))
         two_packages = "      Tests  10 passed (10)\n...\n      Tests  5 passed (5)\n"
         self.assertEqual(count_tests(two_packages), (15, 0))
+        coloured = "\x1b[2m      Tests \x1b[22m \x1b[1m\x1b[32m3 passed\x1b[39m\x1b[22m\x1b[90m (3)\x1b[39m\n"
+        self.assertEqual(count_tests(coloured), (3, 0))
 
     def test_secret_scan(self):
         d = Path(tempfile.mkdtemp())

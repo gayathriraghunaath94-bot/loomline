@@ -150,9 +150,17 @@ class Repo:
         return findings
 
 
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI.sub("", text)
+
+
 def count_tests(output: str) -> tuple[int, int]:
     """Sum Vitest / Playwright summaries: 'Tests  3 failed | 41 passed (44)' or '12 passed'."""
     passed = failed = 0
+    output = strip_ansi(output)  # test runners colour their summary when they think a terminal is watching
     for line in output.splitlines():
         if "Test Files" in line:
             continue
@@ -166,6 +174,7 @@ def count_tests(output: str) -> tuple[int, int]:
 
 def failure_digest(output: str) -> str:
     """The useful part of a failing run: FAIL lines, errors and the tail."""
+    output = strip_ansi(output)
     keep = [l for l in output.splitlines()
             if re.search(r"FAIL|Error|error TS|✗|×|AssertionError|Expected|Received|failed", l)]
     return "\n".join(keep[:80]) + "\n...\n" + tail(output, 40)

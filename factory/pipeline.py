@@ -53,7 +53,7 @@ class Line:
         if not cmd:
             return True, f"(no {key} command)"
         self.state.log(f"Gate: {key} -> {cmd}")
-        code, out = run(cmd, self.repo.path, timeout=timeout, env={"CI": "1"})
+        code, out = run(cmd, self.repo.path, timeout=timeout, env={"CI": "1", "NO_COLOR": "1", "FORCE_COLOR": "0"})
         gates = self.state.run_dir / "gates"
         gates.mkdir(exist_ok=True)
         write(gates / f"{stamp().replace(':', '')[-6:]}-{key}.log", f"$ {cmd}\nexit {code}\n\n{out}")
