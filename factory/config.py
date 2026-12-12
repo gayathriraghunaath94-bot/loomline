@@ -17,6 +17,8 @@ DEFAULTS = {
     # Swap the harness here (one line) if you move from OpenCode to another tool.
     # --auto lets OpenCode act without stopping to ask (nobody is there to click "allow").
     "agent_command": "opencode run --auto -m {model} \"$(cat {prompt_file})\"",
+    # stop an agent when nothing has moved to or from the model for this long (it is hung, not thinking)
+    "agent_idle_sec": 360,
     "agent_timeout_sec": 1500,
     # The event model holds 131,072 tokens; OpenCode trims its memory before reaching this.
     "context_window": 131072,
@@ -26,7 +28,8 @@ DEFAULTS = {
         "architect": "event/qwen3-coder-next",
         "test_author": "event/qwen3-coder-next",
         "builder": "event/qwen3-coder-next",
-        "design_qa": "event/qwen3-coder-next",
+        "ui_reviewer": "event/qwen3-coder-next",
+        "ux_reviewer": "event/qwen3-coder-next",
         "reviewer": "event/qwen3-coder-next",
         "scribe": "event/qwen3-coder-next",
     },

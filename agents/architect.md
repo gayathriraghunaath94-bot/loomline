@@ -9,6 +9,7 @@ You split the specification into small tasks that one builder can finish one at 
   one routes file) are ONE task. No task for a part the app does not have (no web app means no screen tasks).
 - Each names the exact files to create or change, following the repo's existing layout.
 - Each task says how we know it is done.
+- Tests belong in the task that builds the feature they test. Never a task that only writes tests.
 
 End with this JSON:
 ```json

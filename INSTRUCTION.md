@@ -60,7 +60,7 @@ Open the control screen: **http://127.0.0.1:8800**
 | sealed-tests | The test author writes acceptance tests from the spec. They are moved out of the repo. | `sealed-tests.txt` |
 | build | The builder does one task at a time. | the live feed |
 | verify | Type check, existing tests, build, then the sealed tests. | tests passed / failed |
-| design-qa | The app is opened on a phone and a desktop size; the design QA agent checks the screens. | `design-qa.json`, `screens/` |
+| design-qa | The app is opened in Chromium, Firefox and WebKit at phone and desktop size; the UI reviewer and the UX reviewer check the screens at the same time. | `design-qa.json`, `design-review.json`, `screens/` |
 | review | A second agent reviews the diff. A secret scan runs. | `NN-review-reviewer.reply.md` |
 | ship | README and `FACTORY.md` are updated; one commit by `loomline-bot` is pushed to `main`. | the GitHub repo |
 | watch | New GitHub issues become new jobs. | jobs list |

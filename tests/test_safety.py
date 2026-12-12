@@ -130,7 +130,8 @@ class ExistingTestsAndCheckers(unittest.TestCase):
         (work / "src" / "b.spec.ts").unlink()
         (work / "src" / "new.test.ts").write_text("it('new', () => {});\n")
         restored = line.protect_existing_tests([])
-        self.assertEqual(sorted(restored), ["src/app.test.ts", "src/b.spec.ts"])
+        self.assertEqual(sorted(restored), ["src/app.test.ts (its new tests kept in src/app.added.test.ts)", "src/b.spec.ts"])
+        self.assertEqual((work / "src" / "app.added.test.ts").read_text(), "it.skip('a', () => {});\n")
         self.assertEqual((work / "src" / "app.test.ts").read_text(), "it('a', () => {});\n")
         self.assertTrue((work / "src" / "b.spec.ts").exists())
         self.assertTrue((work / "src" / "new.test.ts").exists())  # the builder's own new tests stay
@@ -427,6 +428,60 @@ class ModelErrorsInPlainWords(unittest.TestCase):
             self.assertIn("starting with llm_", (state.run_dir / "events.log").read_text())
         finally:
             m.shutdown(); up.shutdown()
+
+
+class UiAndUxReviewers(unittest.TestCase):
+    def test_both_review_the_screens_at_the_same_time(self):
+        import time as _t
+        import factory.pipeline as pl
+        work = git_repo()
+        line = make_line(work)
+        log_dir = work / "factory-logs" / "job"
+        log_dir.mkdir(parents=True)
+        (log_dir / "spec.md").write_text("spec")
+        (work / "src" / "page.tsx").write_text("export const P = () => null;\n")
+        line.snapshot_work()
+        old = pl.run_qa
+        pl.run_qa = lambda *a, **k: {"ok": True, "report": [], "notes": "", "browsers": ["chromium", "firefox", "webkit"]}
+        spans = {}
+
+        def ask_json(role, station, task, log_dir):
+            start = _t.time(); _t.sleep(0.3)
+            spans[role] = (start, _t.time())
+            self.assertIn("chromium, firefox, webkit", task)
+            return {"ok": role != "ux_reviewer",
+                    "issues": ["src/page.tsx: delete has no confirmation"] if role == "ux_reviewer" else []}
+        line.ask_json = ask_json
+        try:
+            ok, feedback = line.design_check({"ui_changes": ["new page"]}, log_dir)
+        finally:
+            pl.run_qa = old
+        self.assertFalse(ok)
+        self.assertIn("[UX] src/page.tsx: delete has no confirmation", feedback)
+        a, b = spans["ui_reviewer"], spans["ux_reviewer"]
+        self.assertLess(max(a[0], b[0]), min(a[1], b[1]))  # they overlapped
+        self.assertTrue((log_dir / "design-review.json").exists())
+
+
+class HungAgents(unittest.TestCase):
+    def test_a_hung_command_is_stopped_early(self):
+        import time as _t
+        start = _t.time()
+        code, out = run("sleep 60", Path("."), timeout=120, stop_if=lambda: "hung" if _t.time() - start > 1 else None)
+        self.assertEqual(code, 125)
+        self.assertIn("stopped: hung", out)
+        self.assertLess(_t.time() - start, 15)
+
+    def test_model_activity_resets_the_idle_clock(self):
+        import time as _t
+        from factory import meter
+        meter.touch()
+        self.assertLess(meter.idle_seconds(), 1)
+        self.assertLess(meter.idle_seconds(since=_t.time() + 5), 0)  # a new agent's own start counts too
+
+    def test_a_working_command_is_not_stopped(self):
+        code, out = run("echo done", Path("."), timeout=30, stop_if=lambda: None)
+        self.assertEqual((code, out.strip()), (0, "done"))
 
 
 if __name__ == "__main__":

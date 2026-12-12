@@ -333,7 +333,7 @@ The step-by-step version for the people at the keyboard is [DAY-RUNBOOK.md](DAY-
 1. **Nobody marks their own homework, and we can prove it.** Tests are written before the code, by a different
    agent, and sealed. The git history shows the tests arriving in the same commit as the feature, and
    `factory-logs/` shows the builder never saw them.
-2. **Design QA is a station, not an afterthought.** Every changed page, phone and desktop, screenshots in the trail.
+2. **Design is a station, not an afterthought.** Every changed page in three browsers, phone and desktop, reviewed by a UI agent and a UX agent at the same time, screenshots in the trail.
 3. **The checkers cannot cheat.** Read-only is enforced by the line, not requested in a prompt.
 4. **Numbers are measured, not reported by the model.** The meter reads the provider's own token counts.
 5. **Judgement is written down.** Every question, default and reason is in `FACTORY.md`.

@@ -7,9 +7,10 @@
     "architect": "event/qwen3-coder-next",
     "test_author": "event/qwen3-coder-next",
     "builder": "event/qwen3-coder-next",
-    "design_qa": "event/qwen3-coder-next",
     "reviewer": "event/qwen3-coder-next",
-    "scribe": "event/qwen3-coder-next"
+    "scribe": "event/qwen3-coder-next",
+    "ui_reviewer": "event/qwen3-coder-next",
+    "ux_reviewer": "event/qwen3-coder-next"
   },
   "commands": {
     "install": "pnpm install",

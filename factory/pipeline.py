@@ -262,6 +262,23 @@ class Line:
             self._reseal(sealed)
         return not problems, "\n\n".join(notes + problems)
 
+    def _keep_added_tests(self, f: str) -> str | None:
+        """The builder added tests inside an existing test file. Keep its version as a NEW file beside it (the
+        original is put back untouched), so its new tests still run instead of being lost."""
+        src = self.repo.path / f
+        name = src.name
+        if ".test." not in name and ".spec." not in name:
+            return None
+        kind = ".test." if ".test." in name else ".spec."
+        stem, _, ext = name.partition(kind)
+        base, n = stem.removesuffix(".acceptance"), 1
+        target = src.with_name(f"{base}.added{kind}{ext}")
+        while target.exists():
+            n += 1
+            target = src.with_name(f"{base}.added-{n}{kind}{ext}")
+        target.write_text(src.read_text())
+        return str(target.relative_to(self.repo.path))
+
     def protect_existing_tests(self, sealed: list[str]) -> list[str]:
         """An existing test must never change or disappear (it costs points). Put back any the builder touched."""
         _, out = self.repo.git("diff HEAD --name-status --no-renames")
@@ -270,8 +287,9 @@ class Line:
             status, _, f = line.partition("\t")
             if status[:1] in ("M", "D") and f not in sealed and \
                     re.search(r"\.(test|spec)\.|/e2e/|/__tests__/", f"/{f}"):
+                kept = self._keep_added_tests(f) if status[:1] == "M" else None
                 self.repo.git(f"checkout HEAD -- {shlex.quote(f)}")
-                restored.append(f)
+                restored.append(f + (f" (its new tests kept in {kept})" if kept else ""))
         if restored:
             self.state.log("Put back existing test file(s) the builder changed: " + ", ".join(restored)[:200])
         return restored
@@ -283,7 +301,7 @@ class Line:
             # Nothing a person would see changed: skip the browser and the design agent (saves time and tokens).
             self.state.log("Design QA skipped: no screens changed")
             return True, ""
-        self.stage("design-qa", "Opening the app on a phone and a desktop, checking the screens")
+        self.stage("design-qa", "Opening the app in three browsers, phone and desktop; UI and UX review")
         pages = [p for p in (spec.get("pages") or []) if isinstance(p, str) and p.startswith("/")][:4] or ["/"]
         qa = run_qa(self.repo.path, log_dir, self.commands.get("start", ""), self.cfg["app_url"], pages)
         write(log_dir / "design-qa.json", json.dumps(qa, indent=2))
@@ -295,15 +313,39 @@ class Line:
             self.state.set(screens=[str(p.relative_to(base)) for p in shots][:12])
             self.state.log(f"Design QA took {len(shots)} screenshot(s)")
         ui_rules = "\n".join(str(p.relative_to(self.repo.path)) for p in self.repo.ui_rule_files()) or "none found"
-        verdict = self.ask_json("design_qa", "design-qa",
-                                f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Browser check results\n\n"
-                                f"{qa['notes'] or 'no problems found by the script'}\n\n## UI rule files\n{ui_rules}\n\n"
-                                f"## The change\n\n```diff\n{self.repo.diff(40000)}\n```", log_dir) or {"ok": True, "issues": []}
+        task = (f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Browser check results\n\n"
+                f"{qa['notes'] or 'no problems found by the script'}\n"
+                f"Browsers checked: {', '.join(qa.get('browsers') or []) or 'none'}. {qa.get('skipped', '')}\n"
+                f"Screenshots: {', '.join(p.name for p in shots) or 'none'}\n\n## UI rule files\n{ui_rules}\n\n"
+                f"## The change\n\n```diff\n{self.repo.diff(40000)}\n```")
+        # Two specialists at the same time (the two-agent limit): UI = how it looks, UX = how it works.
+        self.state.log("UI and UX reviewers checking the screens at the same time")
+        verdicts = {}
+
+        def check(role, label):
+            try:
+                verdicts[label] = self.ask_json(role, "design-qa", task, log_dir) or {"ok": True, "issues": []}
+            except Exception as e:  # noqa: BLE001 - a reviewer failing must not block the line
+                self.state.log(f"{label} reviewer failed: {type(e).__name__}: {e}"[:200])
+                verdicts[label] = {"ok": True, "issues": []}
+        pair = [threading.Thread(target=check, args=(r, l), daemon=True)
+                for r, l in (("ui_reviewer", "UI"), ("ux_reviewer", "UX"))]
+        for t in pair:
+            t.start()
+        for t in pair:
+            t.join()
         self.clean_reviewer_edits()
-        issues = list(verdict.get("issues") or [])
+        issues, ok = [], qa["ok"]
         if qa["notes"]:
-            issues.insert(0, qa["notes"])
-        return (qa["ok"] and bool(verdict.get("ok", True))), "\n".join(f"- {i}" for i in issues)
+            issues.append(qa["notes"])
+        for label in ("UI", "UX"):
+            v = verdicts.get(label) or {}
+            found = [f"[{label}] {i}" for i in (v.get("issues") or [])]
+            issues += found
+            ok = ok and bool(v.get("ok", True))
+            self.state.log(f"{label} review: " + (f"{len(found)} issue(s)" if found else "no issues"))
+        write(log_dir / "design-review.json", json.dumps(verdicts, indent=2))
+        return ok, "\n".join(f"- {i}" for i in issues)
 
     def review(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
         self.stage("review", "A second agent checks the change against the spec and the rules")

@@ -73,8 +73,9 @@ def slug(text: str, limit: int = 40) -> str:
     return s[:limit] or "job"
 
 
-def run(cmd: str, cwd: Path, timeout: int = 900, env: dict | None = None) -> tuple[int, str]:
-    """Run a shell command. Returns (exit code, combined output). Never raises."""
+def run(cmd: str, cwd: Path, timeout: int = 900, env: dict | None = None, stop_if=None) -> tuple[int, str]:
+    """Run a shell command. Returns (exit code, combined output). Never raises.
+    stop_if: optional check, asked every few seconds; when it returns a reason, the command is stopped (125)."""
     merged = {k: v for k, v in os.environ.items() if k not in SECRET_ENV}  # agents and checks never see our tokens
     merged["PWD"] = str(cwd)  # some tools (OpenCode) read the folder from PWD, not from the process
     if env:
@@ -88,8 +89,22 @@ def run(cmd: str, cwd: Path, timeout: int = 900, env: dict | None = None) -> tup
     except Exception as e:  # noqa: BLE001
         return 1, f"[loomline] could not run command: {e}"
     try:
-        out, _ = p.communicate(timeout=timeout)
-        return p.returncode, out
+        deadline = time.time() + timeout
+        while True:
+            try:
+                out, _ = p.communicate(timeout=min(5, max(0.1, deadline - time.time())) if stop_if else timeout)
+                return p.returncode, out
+            except subprocess.TimeoutExpired:
+                if time.time() >= deadline:
+                    raise
+                reason = stop_if() if stop_if else None
+                if reason:
+                    try:
+                        os.killpg(p.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    out, _ = p.communicate()
+                    return 125, (out or "") + f"\n[loomline] stopped: {reason}"
     except subprocess.TimeoutExpired:
         try:
             os.killpg(p.pid, signal.SIGKILL)  # also kills dev servers and watchers it left running

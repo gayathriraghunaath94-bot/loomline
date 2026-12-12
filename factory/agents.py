@@ -10,9 +10,11 @@ import json
 import os
 import shlex
 import threading
+import time
 from pathlib import Path
 
 from .state import State
+from . import meter
 from .util import ROOT, run, scrub, scrub_paths, write
 
 ROLE_DIR = ROOT / "agents"
@@ -88,9 +90,18 @@ class AgentRunner:
                                  self.cfg.get("context_window", 131072))
         cmd = self.cfg["agent_command"].format(model=model, prompt_file=shlex.quote(str(prompt_file)), role=role, root=shlex.quote(str(ROOT)))
         self.state.bump("agents_active")
+        started, idle_limit = time.time(), int(self.cfg.get("agent_idle_sec", 360))
+
+        def hung():
+            # Nothing moving to or from the model for this long: the agent is stuck, not thinking.
+            idle = meter.idle_seconds(started)
+            return f"no model activity for {int(idle)} s (agent hung)" if idle > idle_limit else None
         try:
             code, out = run(cmd, cwd, timeout=self.cfg["agent_timeout_sec"],
-                            env={"LOOMLINE_METER_KEY": "metered", "LOOMLINE_ROLE": role})
+                            env={"LOOMLINE_METER_KEY": "metered", "LOOMLINE_ROLE": role},
+                            stop_if=hung if idle_limit > 0 else None)
+            if code == 125:
+                self.state.log(f"{role} agent stopped: no model activity for {idle_limit // 60} min; carrying on")
         finally:
             self.state.bump("agents_active", -1)
         write(log_dir / f"{name}.reply.md", scrub(f"exit code: {code}\nmodel: {model}\n\n{out}", self.cfg["workspace"]))

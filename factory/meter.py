@@ -29,6 +29,18 @@ def _read_usage(payload: dict):
             int(details.get("cached_tokens") or 0))
 
 
+_last_activity = [time.time()]
+
+
+def touch():
+    _last_activity[0] = time.time()
+
+
+def idle_seconds(since: float = 0.0) -> float:
+    """Seconds since any data moved between an agent and the model (or since `since`, if later)."""
+    return time.time() - max(_last_activity[0], since)
+
+
 RETRY_CODES = (429, 502, 503, 504)  # the event's model server: "a GPU is restarting or busy, wait 10-20 s"
 RETRY_WAIT = [10, 20, 30, 45]
 RETRIES = len(RETRY_WAIT)
@@ -51,6 +63,7 @@ def make_handler(upstream: str, api_key: str, state: State):
         def _forward(self, method: str):
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length else None
+            touch()
             model, streaming = "unknown", False
             if body:
                 try:
@@ -104,6 +117,7 @@ def make_handler(upstream: str, api_key: str, state: State):
                     chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
                     if not chunk:
                         break
+                    touch()  # words are still arriving: the agent is alive
                     self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
                     self.wfile.flush()
                     buf += chunk
@@ -117,12 +131,14 @@ def make_handler(upstream: str, api_key: str, state: State):
                             except ValueError:
                                 pass
                 self.wfile.write(b"0\r\n\r\n")
+                touch()
                 if usage:
                     state.add_usage(model, *usage)
                 elif "chat/completions" in path or "responses" in path:
                     state.add_usage(model, 0, 0)
             else:
                 data = resp.read()
+                touch()
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
