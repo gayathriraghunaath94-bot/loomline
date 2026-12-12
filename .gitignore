@@ -1,0 +1,13 @@
+# secrets and private lists: never commit
+.env
+.npmrc
+.banned-words
+
+# local runs and the app the factory works on
+runs/
+workspace/
+config/factory.json
+
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,277 @@
+# Setup guide, step by step
+
+Written for people who have never set up a development machine. Do the steps in order.
+Each step ends with a check, so you know it worked before moving on.
+
+Lines in grey boxes are typed into **Terminal** (press `Cmd + Space`, type *Terminal*, press Enter).
+Paste one box at a time and press Enter.
+
+---
+
+## Part A. What the day asks for (summary of the rules)
+
+**The day:** Build (morning) → Reveal (you get the problem and a private repo) → Hands off (only the factory
+writes code) → Freeze (the last commit on `main` counts) → Judge (hidden tests).
+
+**Points (100):** 50 the feature works (hidden browser + API tests) · 15 the factory (worked alone, checked
+itself, cost, read from git history, `FACTORY.md` and logs) · 15 new stories that arrive as GitHub issues
+during the run · 10 quality of the result · 10 judgement (spots unclear specs, asks or decides, writes it down).
+
+**Penalties:** −10 if any test that was already in the repo fails at the freeze. **Disqualified** if a person
+commits after the reveal. Ties: fewer failed hidden tests, then better result, then faster.
+
+**Rules:** build the factory with any tool; at run time only free or open-weight models (no Claude, no Opus);
+hands off after the reveal (watch, restart, answer questions only); only the factory commits, under its own
+git name; main must work from a fresh clone; break nothing; report and send `done`.
+
+**Hand in:** on `main` of the problem repo: the feature, its tests, the README updated, `FACTORY.md`,
+`factory-logs/`. And this factory as a **public GitHub repo** with an open-source licence and `INSTRUCTION.md`.
+
+**The app stack:** one pnpm workspace in TypeScript. API: Node 22, Fastify, Drizzle ORM, Zod, JWT sign-in.
+Web: React 19, Vite, React Router, TanStack Query and the organisers' UI component library (its rules for
+agents ship inside the package as `agents/llms.txt`). PostgreSQL 17 in Docker. Tests: Vitest and Testing
+Library. CI: GitHub Actions.
+
+**The name rule:** the organiser's name and the client's name must not appear anywhere in the public repo, in
+any form: repo name, description, README, code, comments, config, prompts, commit messages, git emails.
+Git keeps history, so deleting later is too late. Step 9 sets up a guard for this.
+
+**Where Loomline sits:** "autonomous loop" on the range from *you steer every agent* to *nobody in the loop*.
+A gate (tests + checkers) decides what ships, not a person.
+
+---
+
+## Part B. Install the tools (about 45 minutes)
+
+### Step 1. Homebrew (installs everything else)
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+It asks for your Mac password (typing shows nothing; that is normal). At the end it may print two
+"Next steps" lines starting with `echo` or `eval`: copy and run them.
+**Check:** `brew --version` prints a version.
+
+### Step 2. Node 22, pnpm 10, GitHub CLI
+
+```bash
+brew install node@22 pnpm gh
+```
+
+```bash
+brew link --overwrite node@22
+```
+
+**Check:** `node -v` shows v22 or later; `pnpm -v` shows 10 or later; `gh --version` prints a version.
+If pnpm is older than 10: `npm install -g pnpm@10`.
+
+### Step 3. Docker Desktop (runs the database)
+
+Download Docker Desktop for Mac from docker.com. This Mac has an **Intel** chip, so pick the Intel download
+(Apple menu → About This Mac tells you). Open it once and leave it running.
+
+```bash
+docker run --rm postgres:17-alpine postgres --version
+```
+
+**Check:** prints `postgres (PostgreSQL) 17...`.
+
+### Step 4. OpenCode (the coding agent the factory drives)
+
+Follow the install command on opencode.ai. One way that works with the Node you just installed:
+
+```bash
+npm install -g opencode-ai
+```
+
+**Check:** `opencode --version` prints a version.
+
+### Step 5. A browser for testing
+
+Run this inside the app repo once you have it (step 12). It downloads Chromium for Playwright.
+
+```bash
+npx playwright install chromium
+```
+
+---
+
+## Part C. Accounts and keys
+
+### Step 6. GitHub: use a personal account
+
+Use your **personal** GitHub account (not a work one), so no work name or email reaches the public repo.
+
+```bash
+gh auth login
+```
+
+Choose GitHub.com → HTTPS → log in with a web browser.
+Then make a token for the factory: GitHub → Settings → Developer settings → Fine-grained tokens → Generate.
+Give it access to the problem repo (you get it at the reveal; you can edit the token then) with
+**Contents: Read and write** and **Issues: Read and write**. Copy it; it is shown once.
+
+### Step 7. A free model
+
+The organisers will say on the day which free source to use (possibly a shared Qwen Coder). Until then,
+any free OpenAI-compatible provider works for practice, for example a free model on OpenRouter
+(model names ending in `:free`) or a free tier elsewhere. Remember: about 60 teams share one office network,
+so expect rate limits. You need two things: a **base URL** and an **API key**.
+
+Pick models per role in `config/factory.json`. A good default: the strongest coding model you have for
+`builder` and `test_author`; a different model for `reviewer` if you have one (a second pair of eyes works
+better when it thinks differently).
+
+### Step 8. The private package registry
+
+The app's UI library comes from a private registry. The organisers' setup guide gives you a registry URL,
+a scope and a token. Put them in the file `~/.npmrc` in your home folder (not in any repo):
+
+```
+@SCOPE:registry=REGISTRY_URL
+//REGISTRY_HOST/:_authToken=YOUR_TOKEN
+```
+
+**Never commit this file.** The factory's secret scan blocks it if it ever gets staged.
+
+---
+
+## Part D. This repository
+
+### Step 9. Your git identity and the name guard
+
+This repo is set up with a neutral, repo-only identity (`Team Loomline`). Before you push it, put your
+**personal** name and your GitHub *noreply* email here (GitHub → Settings → Emails shows it, it looks like
+`12345+yourname@users.noreply.github.com`):
+
+```bash
+git config user.name "Your Name"
+git config user.email "12345+yourname@users.noreply.github.com"
+```
+
+To re-sign the commits that already exist with your identity (safe while nothing is pushed yet):
+
+```bash
+git rebase -r --root --exec "git commit --amend --no-edit --reset-author"
+```
+
+The **name guard** checks every commit for banned words. Its word list is the file `.banned-words`, which is
+git-ignored, so the words themselves never enter the repo. Open it and add the client's name once you know it.
+
+```bash
+sh scripts/install_hooks.sh
+```
+
+```bash
+python3 scripts/name_guard.py
+```
+
+**Check:** prints `name guard: clean`. Run it again before every push.
+
+### Step 10. Fill in your settings
+
+```bash
+cp .env.example .env
+```
+
+```bash
+cp config/factory.example.json config/factory.json
+```
+
+Open `.env` in TextEdit (`open -e .env`) and fill in `LLM_BASE_URL`, `LLM_API_KEY` and `GITHUB_TOKEN`.
+`FLOOR_URL` and `FLOOR_TOKEN` come on the day.
+
+### Step 11. Prove it works without spending anything
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+```bash
+python3 -m factory rehearse
+```
+
+**Check:** tests say `OK`. The rehearsal runs the whole line on a toy app with a scripted agent. Open
+http://127.0.0.1:8800 while it runs. You will see it ask a question, take its default after 5 seconds,
+fail the sealed tests on purpose in round 1, get sent back, pass in round 2, and ship.
+
+### Step 12. Practise on a real repo (morning of the day, or before)
+
+Make any small TypeScript repo of your own on GitHub (or use the organisers' practice repo), then:
+
+```bash
+python3 -m factory clone https://github.com/YOU/practice-repo.git
+```
+
+```bash
+python3 -m factory preflight
+```
+
+Write a small `PROBLEM.md` ("Add a page that lists X, with a form to add one") and run:
+
+```bash
+python3 -m factory run --problem PROBLEM.md --no-watch
+```
+
+Read `factory-logs/` afterwards. If an agent misunderstood something, improve its file in `agents/`.
+**That is how you make the factory better: you edit the instructions, never the app's code.**
+
+### Step 13. Publish this factory as a public repo
+
+```bash
+python3 scripts/name_guard.py
+```
+
+```bash
+gh repo create loomline --public --source . --push --description "A software factory that runs on free and open-weight models"
+```
+
+---
+
+## Part E. The day itself (runbook)
+
+**Before the reveal**
+1. Docker Desktop is open. `python3 -m factory preflight` all PASS except the workspace lines.
+2. Put `FLOOR_URL` and `FLOOR_TOKEN` in `.env`, then `python3 -m factory report-test`. The tile appears on the big screen.
+3. Delete any practice clone: `rm -rf workspace/app`.
+
+**At the reveal** (allowed: setting up and starting the factory; not allowed: touching the app's code)
+1. `python3 -m factory clone <the private repo URL>`
+2. `python3 -m factory preflight` → all PASS. If the token cannot see the new repo, edit the token (step 6).
+3. Copy the problem statement into a file outside the app repo, e.g. `~/problem.md`, and
+   `python3 -m factory run --problem ~/problem.md`
+
+**During the run**
+* Keep the control screen open on a second screen. Answer questions there.
+* Do not edit anything in `workspace/app`. Do not commit. Do not push.
+* If it crashes: `python3 -m factory run --problem ~/problem.md --restart`.
+* If Docker stops: restart Docker Desktop, then `python3 -m factory note "Restarted Docker"`.
+
+**At the freeze:** nothing to do. `done` was sent after the first ship. The factory pushed everything.
+
+---
+
+## Part F. Why Loomline should stand out (for the demo)
+
+1. **Nobody marks their own homework, and we can prove it.** Tests are written before the code, by a different
+   agent, and sealed. The git history shows the tests arriving in the same commit as the feature, and
+   `factory-logs/` shows the builder never saw them.
+2. **Design QA is a station, not an afterthought.** Every changed page, phone and desktop, screenshots in the trail.
+3. **The checkers cannot cheat.** Read-only is enforced by the line, not requested in a prompt.
+4. **Numbers are measured, not reported by the model.** The meter reads the provider's own token counts.
+5. **Judgement is written down.** Every question, default and reason is in `FACTORY.md`.
+6. **Any model, any harness, one line.** Shown live by switching `LLM_BASE_URL`.
+
+---
+
+## Troubleshooting
+
+| You see | Do this |
+|---|---|
+| `command not found: brew` after installing | Close and reopen Terminal, or run the two "Next steps" lines Homebrew printed. |
+| preflight: `Docker is running FAIL` | Open Docker Desktop and wait until it says it is running. |
+| preflight: `model answers through the meter FAIL` | Check `LLM_BASE_URL` ends in `/v1` (most providers) and the model name in `config/factory.json` exists at that provider. |
+| preflight: `OpenCode runs a prompt FAIL` | Run `opencode` once by itself in `workspace/app` and read the error. The provider settings OpenCode reads are written to `workspace/app/opencode.json`; check their format against opencode.ai/docs/providers and adjust `write_harness_config` in `factory/agents.py`. |
+| `pnpm install` fails with 401 | The registry token in `~/.npmrc` is missing or wrong (step 8). |
+| Tile on the big screen is red (STALLED) | The factory process stopped. Restart it with `--restart`. |

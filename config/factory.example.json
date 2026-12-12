@@ -1,0 +1,28 @@
+{
+  "team": "loomline",
+  "workspace": "workspace/app",
+  "agent_command": "opencode run \"$(cat {prompt_file})\"",
+  "models": {
+    "analyst": "free/qwen3-coder",
+    "architect": "free/qwen3-coder",
+    "test_author": "free/qwen3-coder",
+    "builder": "free/qwen3-coder",
+    "design_qa": "free/qwen3-coder",
+    "reviewer": "free/qwen3-coder",
+    "scribe": "free/qwen3-coder"
+  },
+  "commands": {
+    "install": "pnpm install",
+    "db_reset": "",
+    "typecheck": "",
+    "test": "",
+    "build": "",
+    "e2e": "",
+    "start": ""
+  },
+  "app_url": "http://localhost:5173",
+  "max_build_rounds": 4,
+  "question_timeout_sec": 600,
+  "watch_issues": true,
+  "done_after_first_ship": true
+}

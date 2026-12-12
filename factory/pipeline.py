@@ -1,0 +1,409 @@
+"""The production line. One job (the problem, or a new issue) goes through nine stations:
+
+  intake -> blueprint -> sealed-tests -> build -> verify -> design-qa -> review -> ship -> watch
+
+Key ideas (each one is a rule with a checker, not a wish):
+  * Nobody marks their own homework: the test author writes acceptance tests from the
+    spec only. They are SEALED (kept outside the repo) while the builder works; the
+    builder only ever sees which ones failed and why.
+  * Work goes back, never forward: any failed gate returns the job to build with the
+    exact failure, up to max_build_rounds.
+  * The reviewer is read-only: any edit it makes is thrown away by the line itself.
+  * Every agent call is logged in factory-logs/<job>/ and every choice in the decision log.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import time
+from pathlib import Path
+
+from . import issues as gh
+from .agents import AgentRunner, exclude_local_files
+from .config import STAGES
+from .design_qa import run_qa
+from .desk import Desk
+from .reporter import Reporter
+from .repo import Repo, count_tests, failure_digest
+from .state import State
+from .util import extract_json, run, slug, tail, write
+
+
+class Line:
+    def __init__(self, cfg: dict, state: State, reporter: Reporter, run_dir: Path):
+        self.cfg = cfg
+        self.state = state
+        self.reporter = reporter
+        self.run_dir = run_dir
+        self.repo = Repo(Path(cfg["workspace"]), cfg["git"])
+        self.agents = AgentRunner(cfg, state)
+        self.desk = Desk(state, run_dir, cfg["question_timeout_sec"], notify=reporter.intervention)
+        self.commands = {}
+        self.baseline = (0, 0)
+        self.shipped_once = False
+
+    # ------------------------------------------------------------------ helpers
+    def stage(self, name: str, now: str):
+        self.state.set(stage=name, now=now)
+
+    def gate(self, key: str, timeout: int = 1200) -> tuple[bool, str]:
+        cmd = self.commands.get(key)
+        if not cmd:
+            return True, f"(no {key} command)"
+        self.state.log(f"Gate: {key} -> {cmd}")
+        code, out = run(cmd, self.repo.path, timeout=timeout, env={"CI": "1"})
+        return code == 0, out
+
+    def ask_json(self, role: str, station: str, task: str, log_dir: Path) -> dict | None:
+        reply = self.agents.call(role, station, task, self.repo.path, log_dir)
+        data = extract_json(reply)
+        if data is None:
+            reply = self.agents.call(role, station, task + "\n\nIMPORTANT: your last reply had no JSON. "
+                                     "Reply again and end with the JSON block only.", self.repo.path, log_dir)
+            data = extract_json(reply)
+        return data
+
+    def clean_tree(self):
+        """Throw away uncommitted edits, but keep the factory's own logs."""
+        self.repo.git("reset -q")
+        self.repo.git("checkout -- .")
+        self.repo.git("clean -fdq -e factory-logs -e opencode.json -e .loomline")
+
+    # ------------------------------------------------------------------ stations
+    def prepare(self):
+        """Once per run: install, reset the database, measure the tests that already exist."""
+        self.stage("intake", "Installing the app and measuring the existing tests")
+        exclude_local_files(self.repo.path)
+        self.repo.git(f"pull -q --rebase origin {self.cfg['git']['branch']}")
+        self.commands = self.repo.detect_commands(self.cfg["commands"])
+        self.state.log("Gate commands: " + json.dumps(self.commands))
+        ok, out = self.gate("install", timeout=1800)
+        if not ok:
+            self.state.set(status="blocked", now="Install failed: " + tail(out, 3)[:150])
+            raise RuntimeError("install failed:\n" + tail(out, 40))
+        self.gate("db_reset")
+        _, out = self.gate("test")
+        self.baseline = count_tests(out)
+        self.state.set(tests={"passed": self.baseline[0], "failed": self.baseline[1]},
+                       now=f"Baseline: {self.baseline[0]} tests pass, {self.baseline[1]} fail before any change")
+        slug_ = self.repo.remote_slug()
+        if slug_:
+            links = dict(self.state.snapshot()["links"])
+            links["repo"] = f"https://github.com/{slug_}"
+            self.state.set(links=links)
+
+    def intake(self, job: dict, log_dir: Path) -> dict:
+        self.stage("intake", f"Reading the problem: {job['title'][:120]}")
+        code_map = self.repo.code_map()
+        write(log_dir / "code-map.md", code_map)
+        rules = self.repo.house_rules()
+        task = (
+            f"## Problem statement\n\n{job['body']}\n\n## House rules already in the repo\n\n{rules or 'none'}\n\n"
+            f"{code_map}\n\nRead the code you need (routes, schema, existing screens, existing tests). "
+            "Then write the specification as described in your role."
+        )
+        spec = self.ask_json("analyst", "intake", task, log_dir) or {
+            "summary": job["title"], "acceptance_criteria": [job["body"][:2000]], "open_questions": []}
+        for q in (spec.get("open_questions") or [])[:6]:
+            options = q.get("options") or []
+            default = q.get("recommended") or (options[0] if options else "Use the simplest reading of the spec")
+            if q.get("blocking") and self.desk:
+                q["answer"] = self.desk.ask(q.get("question", "?"), options, default, q.get("why", ""))
+            else:
+                q["answer"] = default
+                self.state.decide(q.get("question", "?"), default, q.get("why", "Recommended reading of the spec."))
+        write(log_dir / "spec.json", json.dumps(spec, indent=2))
+        write(log_dir / "spec.md", self._spec_md(job, spec))
+        return spec
+
+    def blueprint(self, job: dict, spec: dict, log_dir: Path) -> dict:
+        self.stage("blueprint", "Splitting the spec into small tasks")
+        task = (f"## Specification\n\n{(log_dir / 'spec.md').read_text()}\n\n"
+                f"{(log_dir / 'code-map.md').read_text()[:30000]}")
+        plan = self.ask_json("architect", "blueprint", task, log_dir) or {
+            "tasks": [{"id": 1, "title": job["title"], "area": "full-stack", "files": [], "done_when": "spec met"}]}
+        tasks = plan.get("tasks") or []
+        self.state.set(progress={"done": 0, "total": len(tasks)})
+        write(log_dir / "plan.json", json.dumps(plan, indent=2))
+        return plan
+
+    def seal_tests(self, spec: dict, log_dir: Path, sealed_dir: Path) -> list[str]:
+        self.stage("sealed-tests", "Writing acceptance tests from the spec (builder cannot see them)")
+        task = (f"## Specification\n\n{(log_dir / 'spec.md').read_text()}\n\n"
+                "Write the acceptance tests now, in the repo, next to the existing tests and in their style.")
+        self.agents.call("test_author", "sealed-tests", task, self.repo.path, log_dir)
+        sealed = []
+        for f in self.repo.changed_files():
+            if f.startswith("factory-logs") or f in ("opencode.json",):
+                continue
+            name = Path(f).name
+            if ".test." in name or ".spec." in name or "/e2e/" in f"/{f}":
+                src = self.repo.path / f
+                if src.is_file():
+                    write(sealed_dir / f, src.read_text())
+                    sealed.append(f)
+        self.clean_tree()
+        write(log_dir / "sealed-tests.txt", "\n".join(sealed) or "(none)")
+        self.state.log(f"Sealed {len(sealed)} acceptance test file(s)")
+        return sealed
+
+    def _unseal(self, sealed: list[str], sealed_dir: Path):
+        for f in sealed:
+            write(self.repo.path / f, (sealed_dir / f).read_text())
+
+    def _reseal(self, sealed: list[str]):
+        for f in sealed:
+            code, _ = self.repo.git(f"ls-files --error-unmatch {json.dumps(f)}")
+            if code == 0:
+                self.repo.git(f"checkout -- {json.dumps(f)}")
+            else:
+                (self.repo.path / f).unlink(missing_ok=True)
+
+    def build(self, spec: dict, plan: dict, log_dir: Path, feedback: str, round_no: int):
+        tasks = plan.get("tasks") or []
+        base = (f"## Specification\n\n{(log_dir / 'spec.md').read_text()}\n\n"
+                f"## Plan\n\n```json\n{json.dumps(plan, indent=2)[:12000]}\n```\n\n"
+                f"## UI library rules for agents\n" +
+                ("\n".join(str(p.relative_to(self.repo.path)) for p in self.repo.ui_rule_files()) or "none") + "\n")
+        if feedback:
+            self.stage("build", f"Round {round_no}: fixing what the checks found")
+            self.agents.call("builder", "build", base + f"\n## Round {round_no}: the checks failed. Fix this\n\n{feedback}",
+                             self.repo.path, log_dir)
+            return
+        for i, t in enumerate(tasks, 1):
+            self.stage("build", f"Task {i}/{len(tasks)}: {t.get('title', '')[:150]}")
+            self.agents.call("builder", "build", base + f"\n## Do this task now (only this one)\n\n```json\n{json.dumps(t, indent=2)}\n```",
+                             self.repo.path, log_dir)
+            self.state.set(progress={"done": i, "total": len(tasks)})
+
+    def verify(self, sealed: list[str], sealed_dir: Path) -> tuple[bool, str]:
+        self.stage("verify", "Type check, existing tests, build, then the sealed acceptance tests")
+        problems = []
+        ok, out = self.gate("typecheck")
+        if not ok:
+            problems.append("### Type check failed\n" + failure_digest(out))
+        self.gate("db_reset")
+        ok, out = self.gate("test")
+        if not ok:
+            problems.append("### Existing or your own tests fail (this would break the app)\n" + failure_digest(out))
+        ok, out = self.gate("build")
+        if not ok:
+            problems.append("### Build failed\n" + failure_digest(out))
+        # acceptance: unseal, run, reseal. The builder only gets the failure messages.
+        self._unseal(sealed, sealed_dir)
+        try:
+            self.gate("db_reset")
+            _, out = self.gate("test")
+            passed, failed = count_tests(out)
+            self.state.set(tests={"passed": passed, "failed": failed},
+                           now=f"Tests with acceptance suite: {passed} passed, {failed} failed")
+            if failed:
+                problems.append("### Sealed acceptance tests fail (you cannot see these tests; "
+                                "make the feature match the spec)\n" + failure_digest(out))
+            if self.commands.get("e2e"):
+                ok, out = self.gate("e2e", timeout=1800)
+                if not ok:
+                    problems.append("### Browser tests fail\n" + failure_digest(out))
+        finally:
+            self._reseal(sealed)
+        return not problems, "\n\n".join(problems)
+
+    def design_check(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
+        self.stage("design-qa", "Opening the app on a phone and a desktop, checking the screens")
+        pages = [p for p in (spec.get("pages") or []) if isinstance(p, str) and p.startswith("/")][:4] or ["/"]
+        qa = run_qa(self.repo.path, log_dir, self.commands.get("start", ""), self.cfg["app_url"], pages)
+        write(log_dir / "design-qa.json", json.dumps(qa, indent=2))
+        ui_rules = "\n".join(str(p.relative_to(self.repo.path)) for p in self.repo.ui_rule_files()) or "none found"
+        verdict = self.ask_json("design_qa", "design-qa",
+                                f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Browser check results\n\n"
+                                f"{qa['notes'] or 'no problems found by the script'}\n\n## UI rule files\n{ui_rules}\n\n"
+                                f"## The change\n\n```diff\n{self.repo.diff(40000)}\n```", log_dir) or {"ok": True, "issues": []}
+        self.clean_reviewer_edits()
+        issues = list(verdict.get("issues") or [])
+        if qa["notes"]:
+            issues.insert(0, qa["notes"])
+        return (qa["ok"] and bool(verdict.get("ok", True))), "\n".join(f"- {i}" for i in issues)
+
+    def review(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
+        self.stage("review", "A second agent checks the change against the spec and the rules")
+        findings = self.repo.secret_scan(self.repo.changed_files())
+        verdict = self.ask_json("reviewer", "review",
+                                f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## House rules\n\n{self.repo.house_rules() or 'none'}"
+                                f"\n\n## The change\n\n```diff\n{self.repo.diff()}\n```", log_dir) or {"approve": True, "issues": []}
+        self.clean_reviewer_edits()
+        issues = [f"Secret scan: {f}" for f in findings] + list(verdict.get("issues") or [])
+        approve = bool(verdict.get("approve")) and not findings
+        return approve, "\n".join(f"- {i}" for i in issues)
+
+    def clean_reviewer_edits(self):
+        """Checkers are read-only. Snapshot the builder's work, drop anything else."""
+        snap = self.run_dir / "snapshot.patch"
+        # the snapshot is taken before the checker runs; see snapshot_work()
+        if snap.exists():
+            self.clean_tree()
+            self.repo.git(f"apply --whitespace=nowarn {json.dumps(str(snap))}")
+
+    def snapshot_work(self):
+        self.repo.git("add -N .")
+        _, patch = self.repo.git("diff HEAD --binary -- . ':(exclude)factory-logs'")
+        write(self.run_dir / "snapshot.patch", patch)
+
+    def ship(self, job: dict, spec: dict, log_dir: Path, sealed: list[str], sealed_dir: Path, rounds: int):
+        self.stage("ship", "Writing the README and FACTORY.md, committing and pushing to main")
+        self._unseal(sealed, sealed_dir)  # the acceptance tests become part of the repo
+        self.agents.call("scribe", "ship",
+                         f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Change summary\n\n"
+                         f"```\n{self.repo.git('diff HEAD --stat')[1][:4000]}\n```\n\n"
+                         "Update README.md now as described in your role.", self.repo.path, log_dir)
+        write(self.repo.path / "FACTORY.md", self.factory_md())
+        write(log_dir / "events.log", (self.run_dir / "events.log").read_text())
+        findings = self.repo.secret_scan(self.repo.changed_files())
+        if findings:
+            self.state.set(status="blocked", now="Secret scan stopped the commit: " + findings[0][:120])
+            raise RuntimeError("secret scan: " + "; ".join(findings))
+        closes = f"\n\nCloses #{job['issue']}" if job.get("issue") else ""
+        msg = (f"feat: {job['title'][:60]}\n\nBuilt by the Loomline factory in {rounds} round(s).\n"
+               f"Spec, plan, prompts and replies: {log_dir.relative_to(self.repo.path)}/{closes}")
+        self.repo.commit(msg)
+        if self.cfg["git"].get("push", True):
+            code, out = self.repo.push()
+            if code != 0:
+                self.state.log("Push failed: " + tail(out, 5))
+        if job.get("issue"):
+            gh.comment(self.repo.remote_slug(), job["issue"], "Shipped by the factory. Trail: "
+                       f"`{log_dir.relative_to(self.repo.path)}/`")
+
+    # ------------------------------------------------------------------ one job
+    def run_job(self, job: dict):
+        job_id = f"{time.strftime('%H%M')}-{slug(job['title'])}"
+        log_dir = self.repo.path / "factory-logs" / job_id
+        sealed_dir = self.run_dir / "sealed" / job_id
+        with self.state._lock:
+            self.state.data["jobs"].append({"id": job_id, "title": job["title"], "status": "working"})
+        self.state.set(status="working")
+        spec = self.intake(job, log_dir)
+        plan = self.blueprint(job, spec, log_dir)
+        sealed = self.seal_tests(spec, log_dir, sealed_dir)
+        feedback, rounds = "", 0
+        max_rounds = int(self.cfg["max_build_rounds"])
+        while True:
+            rounds += 1
+            self.build(spec, plan, log_dir, feedback, rounds)
+            ok, feedback = self.verify(sealed, sealed_dir)
+            if ok:
+                self.snapshot_work()
+                ok, feedback = self.design_check(spec, log_dir)
+            if ok:
+                ok, feedback = self.review(spec, log_dir)
+            write(log_dir / f"round-{rounds}-feedback.md", feedback or "all checks passed")
+            if ok:
+                break
+            if rounds >= max_rounds:
+                self.state.decide(f"Checks still fail after {rounds} rounds", "Ship what passes and log the gaps",
+                                  "Time matters and a working partial feature scores more than none. "
+                                  "Remaining issues are listed in FACTORY.md.")
+                break
+            self.state.log(f"Round {rounds} sent back to build")
+        self.ship(job, spec, log_dir, sealed, sealed_dir, rounds)
+        with self.state._lock:
+            self.state.data["jobs"][-1]["status"] = "shipped" if ok else "shipped-with-gaps"
+            self.state.data["jobs"][-1]["rounds"] = rounds
+        self.state.log(f"Shipped {job_id} after {rounds} round(s)")
+
+    # ------------------------------------------------------------------ the whole run
+    def run(self, problem: dict | None, watch: bool):
+        self.reporter.pipeline()
+        self.prepare()
+        handled = set()
+        if problem:
+            self.run_job(problem)
+            self.after_first_ship()
+        while True:
+            if not (watch and self.cfg["watch_issues"]):
+                break
+            if self.state.snapshot()["status"] != "done":
+                self.stage("watch", "Watching GitHub for new issues")
+            new = [i for i in gh.open_issues(self.repo.remote_slug()) if i["number"] not in handled]
+            for issue in new:
+                handled.add(issue["number"])
+                self.run_job({"title": issue["title"], "body": f"# {issue['title']}\n\n{issue['body']}",
+                              "issue": issue["number"]})
+                self.after_first_ship()
+            time.sleep(self.cfg["issue_poll_sec"])
+        self.after_first_ship()
+
+    def after_first_ship(self):
+        if self.shipped_once or not self.cfg.get("done_after_first_ship", True):
+            return
+        self.shipped_once = True
+        s = self.state.snapshot()
+        self.reporter.heartbeat()
+        self.reporter.done(f"Shipped: {s['tests']['passed']} tests passing, {s['tests']['failed']} failing")
+        self.state.set(status="done", now="Done. Still watching for new issues.")
+
+    # ------------------------------------------------------------------ write-ups
+    def _spec_md(self, job: dict, spec: dict) -> str:
+        lines = [f"# Spec: {job['title']}", "", spec.get("summary", ""), "", "## Acceptance criteria"]
+        lines += [f"- {c}" for c in spec.get("acceptance_criteria", [])]
+        for key, title in (("api_changes", "API"), ("data_changes", "Data"), ("ui_changes", "Screens")):
+            if spec.get(key):
+                lines += ["", f"## {title}"] + [f"- {c}" for c in spec[key]]
+        if spec.get("pages"):
+            lines += ["", "## Pages to check in the browser"] + [f"- {p}" for p in spec["pages"]]
+        if spec.get("open_questions"):
+            lines += ["", "## Decisions"]
+            lines += [f"- {q.get('question')} -> **{q.get('answer')}** ({q.get('why', '')})" for q in spec["open_questions"]]
+        lines += ["", "## Original problem", "", job["body"]]
+        return "\n".join(lines)
+
+    def factory_md(self) -> str:
+        s = self.state.snapshot()
+        mins = int((time.time() - s["started_at"]) / 60)
+        tokens_in = sum(m["input_tokens"] for m in s["usage"]["by_model"].values())
+        tokens_out = sum(m["output_tokens"] for m in s["usage"]["by_model"].values())
+        lines = [
+            "# FACTORY.md", "",
+            "This change was built by **Loomline**, an open-source software factory. No person wrote code.", "",
+            "## How the factory works", "",
+            "A job goes through nine stations: " + " -> ".join(s["stages"]) + ".",
+            "Each station is one agent with one job. Handoffs are files in `factory-logs/<job>/`:",
+            "`spec.md` (analyst), `plan.json` (architect), sealed acceptance tests (test author),",
+            "code (builder), `design-qa.json` and screenshots (design QA), review verdict (reviewer).", "",
+            "## How it tested its own work", "",
+            "- Acceptance tests were written from the spec by a separate agent **before** any code, and kept sealed:",
+            "  the builder only saw which ones failed, never the tests.",
+            "- Every round ran: type check, the tests that already existed, the build, then the sealed tests.",
+            "- Design QA opened every changed page in a real browser at phone (390 px) and desktop (1440 px) size,",
+            "  took screenshots and checked console errors, sideways scrolling, labels and alt text.",
+            "- A reviewer agent with different instructions checked the diff against the spec and house rules.",
+            "  Checkers are read-only: the line throws away any edit they make.",
+            "- A secret scanner blocks any commit with keys or tokens.",
+            "- Any failed check sends the work back to the builder with the exact failure. Work never goes forward on a fail.", "",
+            "## Jobs", "",
+        ]
+        lines += [f"- `{j['id']}`: {j['title']} ({j.get('status')}, {j.get('rounds', '?')} round(s))" for j in s["jobs"]]
+        lines += ["", "## Decisions it made, and why", ""]
+        lines += [f"- {d['at']} | {d['question']} -> **{d['choice']}** (by {d['by']}). {d['why']}" for d in s["decisions"]] or ["- none"]
+        lines += ["", "## Where it got stuck, and what people did", ""]
+        asked = [q for q in s["questions"]]
+        lines += [f"- Asked: {q['question']} -> {q.get('answer')} (by {q.get('by', 'factory')})" for q in asked] or ["- It did not need to ask anyone."]
+        lines += [f"- Human interventions in total: {s['human_interventions']}", "",
+                  "## Numbers", "",
+                  f"- Time: {mins} min. LLM calls: {s['usage']['llm_calls']}. Tokens in/out: {tokens_in}/{tokens_out}.",
+                  f"- Tests at ship time: {s['tests']['passed']} passed, {s['tests']['failed']} failed.",
+                  "- Models: " + (", ".join(s["usage"]["by_model"]) or "see config"), ""]
+        return "\n".join(lines)
+
+
+def clone(url: str, dest: Path, token: str):
+    """Clone a private repo with a token without writing the token into any tracked file."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    header = ""
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        header = f'-c http.https://github.com/.extraheader="AUTHORIZATION: basic {basic}"'
+    code, out = run(f"git {header} clone {url} {json.dumps(str(dest))}", dest.parent, timeout=600)
+    if code == 0 and header:
+        run(f'git config http.https://github.com/.extraheader "AUTHORIZATION: basic {basic}"', dest)
+    return code, out

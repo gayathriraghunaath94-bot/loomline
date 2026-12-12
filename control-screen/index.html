@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loomline · Control screen</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --card: #ffffff; --ink: #1d1b18; --muted: #6f6a61; --line: #e6e1d8;
+    --accent: #2f5d50; --accent-soft: #e3eee9; --warn: #b5651d; --warn-soft: #fbefe2;
+    --bad: #a83232; --bad-soft: #f8e5e5; --good: #2f7a4a; --radius: 14px;
+    font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 16px; padding: 20px 28px; border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
+  header .now { color: var(--muted); font-size: 14px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill { padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .pill.working { background: var(--accent-soft); color: var(--accent); }
+  .pill.waiting_on_human { background: var(--warn-soft); color: var(--warn); animation: pulse 1.4s infinite; }
+  .pill.blocked { background: var(--bad-soft); color: var(--bad); }
+  .pill.done { background: var(--good); color: #fff; }
+  @keyframes pulse { 50% { opacity: .55; } }
+  main { padding: 24px 28px 48px; display: grid; gap: 20px; grid-template-columns: repeat(12, 1fr); max-width: 1500px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 14px; }
+  .span-12 { grid-column: span 12; } .span-8 { grid-column: span 8; } .span-4 { grid-column: span 4; } .span-6 { grid-column: span 6; }
+  @media (max-width: 900px) { .span-8, .span-4, .span-6 { grid-column: span 12; } main { padding: 16px; } }
+  .track { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+  .station { flex: 1; min-width: 96px; border: 1px solid var(--line); border-radius: 10px; padding: 12px 10px; text-align: center; font-size: 13px; color: var(--muted); position: relative; }
+  .station .n { display: block; font-size: 11px; margin-bottom: 4px; }
+  .station.past { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+  .station.current { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; box-shadow: 0 6px 18px rgba(47,93,80,.25); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+  .kpi { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .kpi b { display: block; font-size: 26px; font-variant-numeric: tabular-nums; }
+  .kpi span { font-size: 12px; color: var(--muted); }
+  .bar { height: 6px; background: var(--line); border-radius: 6px; overflow: hidden; margin-top: 8px; }
+  .bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .4s; }
+  .q { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+  .q.answered { border-color: var(--line); background: transparent; opacity: .75; }
+  .q p { margin: 0 0 10px; font-weight: 600; }
+  .q .opts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  button { font: inherit; border: 1px solid var(--accent); background: var(--card); color: var(--accent); border-radius: 8px; padding: 8px 12px; cursor: pointer; min-height: 40px; }
+  button:hover, button:focus-visible { background: var(--accent); color: #fff; outline: none; }
+  .q form { display: flex; gap: 8px; }
+  .q input { flex: 1; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; min-height: 40px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  ul.list { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+  ul.list li { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  ul.list li time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; margin-right: 8px; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .shots img { width: 100%; border: 1px solid var(--line); border-radius: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Loomline</h1>
+  <span id="status" class="pill working">starting</span>
+  <span id="now" class="now">Waiting for the factory…</span>
+  <span id="clock" class="muted"></span>
+</header>
+<main>
+  <section class="card span-12" aria-labelledby="h-line">
+    <h2 id="h-line">The line</h2>
+    <div id="track" class="track"></div>
+  </section>
+
+  <section class="card span-8" aria-labelledby="h-numbers">
+    <h2 id="h-numbers">Numbers (from the run itself)</h2>
+    <div class="kpis">
+      <div class="kpi"><b id="k-progress">0/0</b><span>tasks</span><div class="bar"><i id="k-bar"></i></div></div>
+      <div class="kpi"><b id="k-tests">0 / 0</b><span>tests passed / failed</span></div>
+      <div class="kpi"><b id="k-calls">0</b><span>LLM calls</span></div>
+      <div class="kpi"><b id="k-tokens">0</b><span>tokens in + out</span></div>
+      <div class="kpi"><b id="k-agents">0</b><span>agents working</span></div>
+      <div class="kpi"><b id="k-human">0</b><span>human interventions</span></div>
+    </div>
+  </section>
+
+  <section class="card span-4" aria-labelledby="h-q">
+    <h2 id="h-q">Questions for you</h2>
+    <div id="questions"><p class="muted">No questions. The factory is deciding on its own.</p></div>
+  </section>
+
+  <section class="card span-6" aria-labelledby="h-feed">
+    <h2 id="h-feed">Live feed</h2>
+    <ul id="feed" class="list"></ul>
+  </section>
+
+  <section class="card span-6" aria-labelledby="h-dec">
+    <h2 id="h-dec">Decisions and why</h2>
+    <ul id="decisions" class="list"><li class="muted">None yet.</li></ul>
+  </section>
+
+  <section class="card span-12" aria-labelledby="h-jobs">
+    <h2 id="h-jobs">Jobs</h2>
+    <ul id="jobs" class="list"><li class="muted">None yet.</li></ul>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+let lastQ = '';
+
+function render(s) {
+  if (s.empty) return;
+  const status = $('status');
+  status.textContent = s.status.replace(/_/g, ' ');
+  status.className = 'pill ' + s.status;
+  $('now').textContent = s.now;
+  const mins = Math.floor((Date.now() / 1000 - s.started_at) / 60);
+  $('clock').textContent = `${Math.floor(mins / 60)}h ${mins % 60}m`;
+
+  const track = $('track'); track.replaceChildren();
+  const at = s.stages.indexOf(s.stage);
+  s.stages.forEach((name, i) => {
+    const d = el('div', null, 'station' + (i < at ? ' past' : i === at ? ' current' : ''));
+    d.append(el('span', `${i + 1}/${s.stages.length}`, 'n'), el('span', name));
+    if (i === at) d.setAttribute('aria-current', 'step');
+    track.append(d);
+  });
+
+  $('k-progress').textContent = `${s.progress.done}/${s.progress.total}`;
+  $('k-bar').style.width = s.progress.total ? `${100 * s.progress.done / s.progress.total}%` : '0';
+  $('k-tests').textContent = `${s.tests.passed} / ${s.tests.failed}`;
+  $('k-calls').textContent = s.usage.llm_calls;
+  const tok = Object.values(s.usage.by_model).reduce((a, m) => a + m.input_tokens + m.output_tokens, 0);
+  $('k-tokens').textContent = tok > 1e6 ? (tok / 1e6).toFixed(1) + 'M' : tok > 1e3 ? Math.round(tok / 1e3) + 'k' : tok;
+  $('k-agents').textContent = s.agents_active;
+  $('k-human').textContent = s.human_interventions;
+
+  const qKey = JSON.stringify(s.questions);
+  if (qKey !== lastQ) {
+    lastQ = qKey;
+    const box = $('questions'); box.replaceChildren();
+    if (!s.questions.length) box.append(el('p', 'No questions. The factory is deciding on its own.', 'muted'));
+    [...s.questions].reverse().forEach(q => {
+      const card = el('div', null, 'q' + (q.answer ? ' answered' : ''));
+      card.append(el('p', `${q.id}: ${q.question}`));
+      if (q.answer) { card.append(el('div', `Answer (${q.by}): ${q.answer}`, 'muted')); box.append(card); return; }
+      const opts = el('div', null, 'opts');
+      (q.options || []).forEach(o => { const b = el('button', o); b.type = 'button'; b.onclick = () => send(q.id, o); opts.append(b); });
+      const form = el('form'); const input = el('input'); input.placeholder = 'Or type an answer'; input.setAttribute('aria-label', 'Answer for ' + q.id);
+      const go = el('button', 'Send'); go.type = 'submit';
+      form.append(input, go); form.onsubmit = (e) => { e.preventDefault(); send(q.id, input.value); };
+      card.append(opts, form, el('div', `If nobody answers, the factory goes with: ${q.default}`, 'muted'));
+      box.append(card);
+    });
+  }
+
+  const feed = $('feed'); feed.replaceChildren();
+  [...s.feed].reverse().slice(0, 80).forEach(f => { const li = el('li'); li.append(el('time', f.at.slice(11)), document.createTextNode(f.text)); feed.append(li); });
+  const dec = $('decisions'); dec.replaceChildren();
+  if (!s.decisions.length) dec.append(el('li', 'None yet.', 'muted'));
+  [...s.decisions].reverse().forEach(d => { const li = el('li'); li.append(el('time', d.at.slice(11)), el('strong', d.choice), document.createTextNode(` · ${d.question} (${d.by}) ${d.why}`)); dec.append(li); });
+  const jobs = $('jobs'); jobs.replaceChildren();
+  if (!s.jobs.length) jobs.append(el('li', 'None yet.', 'muted'));
+  s.jobs.forEach(j => jobs.append(el('li', `${j.title}: ${j.status}${j.rounds ? `, ${j.rounds} round(s)` : ''}`)));
+}
+
+async function send(id, answer) {
+  if (!answer || !answer.trim()) return;
+  await fetch('/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, answer }) });
+}
+
+async function tick() {
+  try { render(await (await fetch('/state.json', { cache: 'no-store' })).json()); } catch (e) {}
+  setTimeout(tick, 2000);
+}
+tick();
+</script>
+</body>
+</html>

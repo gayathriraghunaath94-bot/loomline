@@ -1,0 +1,82 @@
+"""Runs one agent (one role) through the coding harness and keeps the trail.
+
+Every call writes two files into factory-logs/<job>/ inside the app repo:
+  NN-<station>-<role>.prompt.md   what the agent was asked
+  NN-<station>-<role>.reply.md    what it answered
+"""
+from __future__ import annotations
+
+import json
+import shlex
+from pathlib import Path
+
+from .state import State
+from .util import ROOT, run, write
+
+ROLE_DIR = ROOT / "agents"
+
+
+def write_harness_config(workspace: Path, model: str, meter_port: int) -> None:
+    """Point OpenCode at the meter. The file sits in the app folder but is git-excluded,
+    so it never reaches a commit. Format follows opencode.ai/docs/providers (Custom)."""
+    provider, _, model_id = model.partition("/")
+    cfg = {
+        "$schema": "https://opencode.ai/config.json",
+        "model": model,
+        "providers": {
+            provider: {
+                "name": "Free models via the Loomline meter",
+                "env": ["LOOMLINE_METER_KEY"],
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {
+                    "baseURL": f"http://127.0.0.1:{meter_port}/v1",
+                    "models": {model_id: {"name": model_id}},
+                },
+            }
+        },
+    }
+    write(workspace / "opencode.json", json.dumps(cfg, indent=2))
+    exclude_local_files(workspace)
+
+
+def exclude_local_files(workspace: Path) -> None:
+    """Keep the factory's private files out of every commit (local git setting, never pushed)."""
+    exclude = workspace / ".git" / "info" / "exclude"
+    if exclude.parent.exists():
+        lines = exclude.read_text().splitlines() if exclude.exists() else []
+        for entry in ("opencode.json", ".loomline/"):
+            if entry not in lines:
+                lines.append(entry)
+        exclude.write_text("\n".join(lines) + "\n")
+
+
+class AgentRunner:
+    def __init__(self, cfg: dict, state: State):
+        self.cfg = cfg
+        self.state = state
+        self.counter = 0
+
+    def role_prompt(self, role: str) -> str:
+        shared = (ROLE_DIR / "_shared.md").read_text()
+        return shared + "\n\n" + (ROLE_DIR / f"{role}.md").read_text()
+
+    def call(self, role: str, station: str, task: str, cwd: Path, log_dir: Path) -> str:
+        """Ask one agent to do one thing. Returns its reply text ('' on failure)."""
+        self.counter += 1
+        model = self.cfg["models"].get(role, self.cfg["models"]["builder"])
+        name = f"{self.counter:02d}-{station}-{role}"
+        prompt = self.role_prompt(role) + "\n\n---\n\n# Your task now\n\n" + task
+        prompt_file = write(log_dir / f"{name}.prompt.md", prompt)
+        if "opencode" in self.cfg["agent_command"]:
+            write_harness_config(Path(self.cfg["workspace"]), model, self.cfg["meter_port"])
+        cmd = self.cfg["agent_command"].format(model=model, prompt_file=shlex.quote(str(prompt_file)), role=role, root=shlex.quote(str(ROOT)))
+        self.state.bump("agents_active")
+        try:
+            code, out = run(cmd, cwd, timeout=self.cfg["agent_timeout_sec"],
+                            env={"LOOMLINE_METER_KEY": "metered", "LOOMLINE_ROLE": role})
+        finally:
+            self.state.bump("agents_active", -1)
+        write(log_dir / f"{name}.reply.md", f"exit code: {code}\nmodel: {model}\n\n{out}")
+        if code != 0:
+            self.state.log(f"{role} agent exited with code {code}")
+        return out

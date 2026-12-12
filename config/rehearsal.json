@@ -1,0 +1,17 @@
+{
+  "workspace": "workspace/rehearsal-app",
+  "agent_command": "python3 {root}/scripts/fake_agent.py {prompt_file}",
+  "commands": {
+    "install": "echo installed",
+    "db_reset": "",
+    "typecheck": "python3 -m py_compile greet.py",
+    "test": "python3 run_tests.py",
+    "build": "echo built",
+    "e2e": "",
+    "start": ""
+  },
+  "max_build_rounds": 3,
+  "question_timeout_sec": 5,
+  "watch_issues": false,
+  "git": {"push": true}
+}
