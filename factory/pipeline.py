@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -210,10 +211,18 @@ class Line:
         return not problems, "\n\n".join(problems)
 
     def design_check(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
+        changed = self.repo.changed_files()
+        visual = [f for f in changed if re.search(r"\.(tsx|jsx|css|scss|html|svg)$", f) or "/web/" in f"/{f}"]
+        if not visual and not spec.get("ui_changes"):
+            # Nothing a person would see changed: skip the browser and the design agent (saves time and tokens).
+            self.state.log("Design QA skipped: no screens changed")
+            return True, ""
         self.stage("design-qa", "Opening the app on a phone and a desktop, checking the screens")
         pages = [p for p in (spec.get("pages") or []) if isinstance(p, str) and p.startswith("/")][:4] or ["/"]
         qa = run_qa(self.repo.path, log_dir, self.commands.get("start", ""), self.cfg["app_url"], pages)
         write(log_dir / "design-qa.json", json.dumps(qa, indent=2))
+        if qa.get("skipped"):
+            self.state.log("Design QA: " + qa["skipped"])
         ui_rules = "\n".join(str(p.relative_to(self.repo.path)) for p in self.repo.ui_rule_files()) or "none found"
         verdict = self.ask_json("design_qa", "design-qa",
                                 f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Browser check results\n\n"

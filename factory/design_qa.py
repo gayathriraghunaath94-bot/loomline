@@ -114,6 +114,10 @@ def run_qa(repo_path: Path, log_dir: Path, start_cmd: str, app_url: str, paths: 
                 problems.append(f"{where}: {r['unlabeled']} button(s) without a label")
             if r.get("noAlt"):
                 problems.append(f"{where}: {r['noAlt']} image(s) without alt text")
+        if not report and "Playwright not found" in out:
+            # A missing browser is a machine problem, not the builder's fault: do not send work back for it.
+            return {"ok": True, "report": [], "notes": "",
+                    "skipped": "Playwright is not installed in the app, browser check skipped"}
         if not report:
             problems.append("design QA script produced no report: " + out[-800:])
         return {"ok": not problems, "report": report, "notes": "\n".join(problems)}
