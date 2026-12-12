@@ -9,6 +9,7 @@ Rules from the reporting guide, all handled here:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
@@ -16,6 +17,7 @@ import urllib.request
 from collections import deque
 
 from .state import State
+from .util import ROOT
 
 USER_AGENT = "loomline-factory/1.0"
 
@@ -28,7 +30,12 @@ class Reporter:
         self.interval = interval
         self.sent = deque()
         self.last_reply = None
-        self.finished = False  # once "done" is sent, never another status (a "working" would undo the finish time)
+        # Once "done" is sent, never another status: a "working" would undo the finish time. Remembered on disk
+        # per screen and token, so a restarted factory knows it too.
+        key = hashlib.sha256(f"{self.url}|{token}".encode()).hexdigest()[:16]
+        self._done_mark = ROOT / "runs" / f".done-sent-{key}"
+        self._remember = self.enabled and not any(h in self.url for h in ("127.0.0.1", "localhost"))  # real screen only
+        self.finished = self._remember and self._done_mark.exists()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         state.on_change(lambda kind: self.heartbeat(kind))
@@ -100,6 +107,9 @@ class Reporter:
 
     def done(self, message: str):
         self.finished = True  # set first, so the timer thread cannot slip a "working" in after it
+        if self._remember:
+            self._done_mark.parent.mkdir(exist_ok=True)
+            self._done_mark.write_text(time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
         s = self.state.snapshot()
         event = {"type": "done", "status": "done", "message": message[:200], "usage": self._usage(s),
                  "tests": s["tests"], "human_interventions": s["human_interventions"]}

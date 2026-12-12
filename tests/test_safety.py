@@ -75,6 +75,17 @@ class ReporterAfterDone(unittest.TestCase):
         finally:
             server.shutdown()
 
+    def test_a_restarted_factory_remembers_done(self):
+        state = State(Path(tempfile.mkdtemp()), STAGES)
+        first = Reporter("https://screen.invalid", "ft_restart_test", state)  # unreachable: send() just fails
+        first.done("Shipped")
+        try:
+            again = Reporter("https://screen.invalid", "ft_restart_test", state)
+            self.assertTrue(again.finished)
+            self.assertIsNone(again.heartbeat())
+        finally:
+            first._done_mark.unlink()
+
 
 class ShipOnlySafeWork(unittest.TestCase):
     def stub(self, safe: bool, acceptance_ok: bool):
