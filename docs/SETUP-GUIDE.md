@@ -119,10 +119,12 @@ Use your **personal** GitHub account (not a work one), so no work name or email 
 gh auth login
 ```
 
-Choose GitHub.com → HTTPS → log in with a web browser.
+Choose GitHub.com → HTTPS → log in with a web browser. (Optional: the factory itself only needs the token below.
+If this sign-in gets stuck, skip it and create repos on github.com instead.)
 Then make a token for the factory: GitHub → Settings → Developer settings → Fine-grained tokens → Generate.
 Give it access to the problem repo (you get it at the reveal; you can edit the token then) with
-**Contents: Read and write** and **Issues: Read and write**. Copy it; it is shown once.
+**Contents: Read and write** and **Issues: Read and write**. Copy it with the copy icon next to it (it is shown once), then save it without showing it on screen:
+`python3 scripts/set_secret.py GITHUB_TOKEN`. To save any other secret the same way, swap the name.
 
 ### Step 7. A free model
 
@@ -249,9 +251,15 @@ gh repo create loomline --public --source . --push --description "A software fac
 3. Delete any practice clone: `rm -rf workspace/app`.
 
 **At the reveal** (allowed: setting up and starting the factory; not allowed: touching the app's code)
-1. `python3 -m factory clone <the private repo URL>`
-2. `python3 -m factory preflight` → all PASS. If the token cannot see the new repo, edit the token (step 6).
-3. Copy the problem statement into a file outside the app repo, e.g. `~/problem.md`, and
+1. Give the factory's token access to the new repo. Open github.com/settings/personal-access-tokens, click the
+   token, **Edit**, add the repo under *Only select repositories*, keep **Contents** and **Issues** on *Read and
+   write*, click **Update**. The token value stays the same, so nothing needs pasting again. If the repo belongs to
+   the organisers' account, it will not be in your list: pick their account as *Resource owner* in a new token, or
+   ask them to add your GitHub account to the repo with write access. Then save the new token with
+   `python3 scripts/set_secret.py GITHUB_TOKEN`.
+2. `rm -rf workspace/app`, then `python3 -m factory clone <the private repo URL>`
+3. `python3 -m factory preflight` → every line PASS.
+4. Copy the problem statement into a file outside the app repo, e.g. `~/problem.md`, and
    `python3 -m factory run --problem ~/problem.md`
 
 **During the run**
