@@ -114,7 +114,13 @@ def make_handler(upstream: str, api_key: str, state: State):
                 self.end_headers()
                 usage, buf = None, b""
                 while True:
-                    chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
+                    try:
+                        chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
+                    except Exception as e:  # noqa: BLE001 - the model server cut the reply off mid-stream
+                        # End the reply cleanly so the agent sees it finish and can ask again,
+                        # instead of waiting forever on a reply that will never complete.
+                        state.log(f"Model reply cut off ({type(e).__name__}); ending it so the agent can retry")
+                        break
                     if not chunk:
                         break
                     touch()  # words are still arriving: the agent is alive
@@ -130,7 +136,10 @@ def make_handler(upstream: str, api_key: str, state: State):
                                 usage = found or usage
                             except ValueError:
                                 pass
-                self.wfile.write(b"0\r\n\r\n")
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                except OSError:
+                    pass  # the agent already went away
                 touch()
                 if usage:
                     state.add_usage(model, *usage)

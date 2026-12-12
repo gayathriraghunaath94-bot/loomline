@@ -484,5 +484,42 @@ class HungAgents(unittest.TestCase):
         self.assertEqual((code, out.strip()), (0, "done"))
 
 
+class CutOffReplies(unittest.TestCase):
+    def test_a_reply_cut_off_mid_stream_still_ends(self):
+        import socket, urllib.request
+        from factory import meter
+
+        class Upstream(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                part = b'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n'
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_RDWR)  # the server dies mid-reply
+        up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        state = State(Path(tempfile.mkdtemp()), STAGES)
+        m = meter.start(f"http://127.0.0.1:{up.server_address[1]}/v1", "llm_x", state, 0)
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{m.server_address[1]}/v1/chat/completions",
+                                         data=b'{"model":"m","stream":true,"messages":[]}',
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                body = r.read()  # must finish, not hang
+            self.assertIn(b"Hel", body)
+            self.assertIn("cut off", (state.run_dir / "events.log").read_text())
+        finally:
+            m.shutdown(); up.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()
