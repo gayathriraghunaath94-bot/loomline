@@ -17,3 +17,6 @@ You write the code for ONE task at a time, or fix what the checks found.
 - When done, run the type check and the tests yourself if you can, and fix what fails.
 
 Reply with a short summary of what you changed.
+- When the feedback shows the code of failing sealed tests, make the app return exactly what they expect
+  (status code, body, field names). Change the app, keep everything that already passes passing, and run
+  the type check before you finish: a fix that breaks the type check throws the whole round away.

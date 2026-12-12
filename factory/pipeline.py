@@ -30,7 +30,7 @@ from .config import STAGES
 from .design_qa import run_qa
 from .desk import Desk
 from .reporter import Reporter
-from .repo import Repo, count_tests, failure_digest
+from .repo import Repo, count_tests, failure_digest, strip_ansi
 from .state import State
 from .util import HOME, ROOT, extract_json, run, scrub, slug, stamp, tail, write
 
@@ -53,6 +53,7 @@ class Line:
         self.shipped_once = False
         self.shipped_any = False
         self.readme_pending = None
+        self.best = None
 
     # ------------------------------------------------------------------ helpers
     def stage(self, name: str, now: str):
@@ -248,8 +249,10 @@ class Line:
                            now=f"Tests with acceptance suite: {passed} passed, {failed} failed")
             self.acceptance_ok = ok and not failed
             if not self.acceptance_ok:
-                problems.append("### Sealed acceptance tests fail (you cannot see these tests; "
-                                "make the feature match the spec)\n" + failure_digest(out))
+                expected = failing_test_code(out, [self.repo.path / f for f in sealed])
+                problems.append("### Sealed acceptance tests fail (you cannot change these tests; "
+                                "make the app do what they expect)\n" + failure_digest(out) +
+                                ("\n\n#### What each failing test expects (its code)\n" + expected if expected else ""))
             if self.commands.get("e2e"):
                 ok, out = self.gate("e2e", timeout=1800)
                 if not ok:
@@ -334,6 +337,27 @@ class Line:
                 self.state.log("Could not restore the builder's work after a check: " + tail(out, 2)[:150])
                 raise RuntimeError("snapshot did not apply: " + tail(out, 10))
 
+    def remember_if_best(self, round_no: int):
+        """Keep a copy of the best round that is safe to ship (type check, existing tests and build pass)."""
+        if not self.safe:
+            return
+        passed = self.state.snapshot()["tests"]["passed"]
+        if self.best and passed <= self.best["passed"]:
+            return
+        self.repo.git("add -N .")
+        _, patch = self.repo.git("diff HEAD --binary -- . ':(exclude)factory-logs'")
+        self.repo.git("reset -q")
+        write(self.run_dir / "best.patch", patch)
+        self.best = {"round": round_no, "passed": passed}
+
+    def restore_best(self):
+        self.clean_tree()
+        best = self.run_dir / "best.patch"
+        if best.stat().st_size:
+            code, out = self.repo.git(f"apply --whitespace=nowarn {shlex.quote(str(best))}")
+            if code != 0:
+                raise RuntimeError("best round did not apply: " + tail(out, 10))
+
     def snapshot_work(self):
         self.snapshot_head = self.repo.head()
         self.repo.git("add -N .")
@@ -406,6 +430,8 @@ class Line:
         job_id = f"{time.strftime('%H%M')}-{slug(job['title'])}"
         log_dir = self.repo.path / "factory-logs" / job_id
         self.job_log_dir = log_dir
+        self.best = None
+        (self.run_dir / "best.patch").unlink(missing_ok=True)
         sealed_dir = self.run_dir / "sealed" / job_id
         with self.state._lock:
             self.state.data["jobs"].append({"id": job_id, "title": job["title"], "status": "working"})
@@ -435,6 +461,7 @@ class Line:
             rounds += 1
             self.build(spec, plan, log_dir, feedback, rounds)
             ok, feedback = self.verify(sealed, sealed_dir)
+            self.remember_if_best(rounds)
             if ok:
                 self.snapshot_work()
                 ok, feedback = self.design_check(spec, log_dir)
@@ -447,6 +474,12 @@ class Line:
                 break
             self.state.log(f"Round {rounds} sent back to build")
         status = "shipped"
+        if not ok and not self.safe and self.best:
+            self.state.log(f"Last round broke the app; going back to round {self.best['round']}, "
+                           f"which was safe ({self.best['passed']} tests passing)")
+            self.restore_best()
+            ok_again, _ = self.verify(sealed, sealed_dir)
+            ok = ok_again
         if not ok and not self.safe:
             self.state.decide(f"Checks still fail after {rounds} rounds", "Do not ship",
                               "Type check, build or existing tests fail. Shipping would break the app.")
@@ -645,6 +678,43 @@ class Line:
                   f"- Tests at ship time: {s['tests']['passed']} passed, {s['tests']['failed']} failed.",
                   "- Models: " + (", ".join(s["usage"]["by_model"]) or "see config"), ""]
         return "\n".join(lines)
+
+
+def failing_test_code(output: str, files: list, limit: int = 12000) -> str:
+    """The source of each failing test, found by its name in the sealed files, so the builder knows exactly
+    what is expected (status code, response body). The files stay sealed: the builder still cannot change them."""
+    names = []
+    for line in strip_ansi(output).splitlines():
+        m = re.search(r"FAIL\s+\S+\s+>\s+(.+)$", line)
+        if m:
+            name = m.group(1).split(" > ")[-1].strip()
+            if name and name not in names:
+                names.append(name)
+    sources = {f: f.read_text() for f in files if f.is_file()}
+    parts = []
+    for name in names:
+        for f, text in sources.items():
+            i = -1
+            for q in ('"', "'", "`"):
+                i = text.find(f"{q}{name}{q}")
+                if i >= 0:
+                    break
+            if i < 0:
+                continue
+            start = text.rfind("\n", 0, i) + 1
+            depth, j, opened = 0, start, False
+            while j < len(text):  # to the end of the test's block
+                c = text[j]
+                if c in "({":
+                    depth += 1; opened = True
+                elif c in ")}":
+                    depth -= 1
+                    if opened and depth <= 0:
+                        break
+                j += 1
+            parts.append(f"```ts\n{text[start:j + 1][:2500]}\n```")
+            break
+    return "\n".join(parts)[:limit]
 
 
 def merge_tasks(tasks: list, limit: int) -> list:

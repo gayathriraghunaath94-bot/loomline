@@ -351,5 +351,45 @@ class SmallPlans(unittest.TestCase):
         self.assertEqual(len(merge_tasks(many, 6)), 6)
 
 
+class BuilderSeesWhatFails(unittest.TestCase):
+    def test_failing_test_code_is_found_by_name(self):
+        from factory.pipeline import failing_test_code
+        f = Path(tempfile.mkdtemp()) / "notes.acceptance.test.ts"
+        f.write_text('describe("notes", () => {\n  it("archives a note", async () => {\n'
+                     '    expect(res.statusCode).toBe(200);\n    expect(res.json().archived).toBe(true);\n  });\n'
+                     '  it("lists notes", () => { expect(1).toBe(1); });\n});\n')
+        out = ("apps/api test:  FAIL  src/notes.acceptance.test.ts > notes > archives a note\n"
+               "apps/api test: SyntaxError: Unexpected end of JSON input\n")
+        code = failing_test_code(out, [f])
+        self.assertIn("expect(res.json().archived).toBe(true)", code)
+        self.assertNotIn("lists notes", code)
+
+    def test_a_round_that_breaks_the_app_falls_back_to_the_best_safe_round(self):
+        work = git_repo()
+        line = make_line(work)
+        line.intake = lambda job, log_dir: {}
+        line.blueprint = lambda job, spec, log_dir: {"tasks": []}
+        line.seal_tests = lambda spec, log_dir, sealed_dir, before_collect=None: (before_collect and before_collect()) or []
+        rounds = {"n": 0}
+
+        def build(spec, plan, log_dir, feedback, round_no):
+            rounds["n"] = round_no
+            (work / "src" / "app.ts").write_text("good\n" if round_no == 1 else "broken\n")
+        line.build = build
+
+        def verify(sealed, sealed_dir):
+            good = (work / "src" / "app.ts").read_text() == "good\n"
+            line.safe, line.acceptance_ok = good, False
+            line.state.set(tests={"passed": 5 if good else 1, "failed": 1})
+            return False, "acceptance fails"
+        line.verify = verify
+        shipped = []
+        line.ship = lambda *a, **k: shipped.append((work / "src" / "app.ts").read_text()) or True
+        self.assertTrue(line.run_job({"title": "x", "body": "x"}))
+        self.assertEqual(rounds["n"], 2)
+        self.assertEqual(shipped, ["good\n"])  # round 1's safe work shipped, not round 2's broken work
+        self.assertIn("going back to round 1", (line.run_dir / "events.log").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
