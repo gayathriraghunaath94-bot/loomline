@@ -290,6 +290,8 @@ gh repo create loomline --public --source . --push --description "A software fac
 
 ## Part E. The day itself (runbook)
 
+The step-by-step version for the people at the keyboard is [DAY-RUNBOOK.md](DAY-RUNBOOK.md).
+
 **Before the reveal**
 1. Docker Desktop is open. `python3 -m factory preflight` all PASS except the workspace lines.
 2. Put `FLOOR_URL` and `FLOOR_TOKEN` in `.env`, then `python3 -m factory report-test`. The tile appears on the big screen.
@@ -310,7 +312,8 @@ gh repo create loomline --public --source . --push --description "A software fac
 **During the run**
 * Keep the control screen open on a second screen. Answer questions there.
 * Do not edit anything in `workspace/app`. Do not commit. Do not push.
-* If it crashes: `python3 -m factory run --problem ~/problem.md --restart`.
+* If it crashes before the first ship: `python3 -m factory run --problem ~/problem.md --restart`.
+  After the first ship: `python3 -m factory run --restart` (it only watches issues and remembers "done").
 * If Docker stops: restart Docker Desktop, then `python3 -m factory note "Restarted Docker"`.
 
 **At the freeze:** nothing to do. `done` was sent after the first ship. The factory pushed everything.

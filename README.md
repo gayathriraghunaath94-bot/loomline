@@ -63,3 +63,5 @@ tests/              checks for the factory itself
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
+
+On the day: [docs/DAY-RUNBOOK.md](docs/DAY-RUNBOOK.md).
