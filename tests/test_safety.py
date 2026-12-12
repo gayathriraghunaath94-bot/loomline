@@ -234,5 +234,28 @@ class WaitingForTheReveal(unittest.TestCase):
         self.assertTrue(cli._ready(cfg, None)[0])  # problem comes as a GitHub issue
 
 
+class CommandsReachTheRightCode(unittest.TestCase):
+    def test_each_command_runs_its_own_function(self):
+        import factory.__main__ as cli
+        names = ["cmd_run", "cmd_day", "cmd_standby", "cmd_preflight", "cmd_report_test", "cmd_rehearse"]
+        saved = {n: getattr(cli, n) for n in names}
+        seen = []
+        for n in names:
+            setattr(cli, n, (lambda name: lambda args: seen.append((name, args)) or 0)(n))
+        try:
+            cli.main(["run", "--problem", "p.md", "--restart", "--auto-restart", "--no-report"])
+            cli.main(["day", "--problem", "p.md", "--no-report"])
+            cli.main(["standby"])
+            cli.main(["preflight"])
+            cli.main(["report-test"])
+        finally:
+            for n, f in saved.items():
+                setattr(cli, n, f)
+        self.assertEqual([s[0] for s in seen], ["cmd_run", "cmd_day", "cmd_standby", "cmd_preflight", "cmd_report_test"])
+        run_args = seen[0][1]
+        self.assertTrue(run_args.restart and run_args.auto_restart and run_args.no_report)
+        self.assertEqual(seen[1][1].problem, "p.md")
+
+
 if __name__ == "__main__":
     unittest.main()
