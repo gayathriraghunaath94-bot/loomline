@@ -28,8 +28,10 @@ disqualifies the team), and ideally nobody touches the factory at all. It is bui
 | 3 | `python3 -m factory report-test` | `HTTP 202` and your team name. It never sends "done" |
 | 4 | Stop any practice run (Ctrl-C in its tab), then `rm -rf workspace/app` | Nothing printed |
 | 5 | Add the client's name to `.banned-words` if you know it | One word per line |
+| 6 | **Keep the tile green:** `python3 -m factory standby` and leave that Terminal window open | `Standby: telling the big screen every 60 s…`. Our tile on the big screen turns green: *working, "Factory online, waiting for the problem statement"* |
 
-The big screen may show your team as STALLED a few minutes after step 3. Normal until the real run starts.
+Why step 6: the big screen turns a tile red (STALLED) after 3 minutes without a message. Standby sends one every
+minute until the real run starts. It never sends "done".
 
 ## 2. At the reveal (aim: running within 10 minutes)
 
@@ -45,7 +47,9 @@ You get a **problem statement** and a **private GitHub repo** for the app.
    *Resource owner* and save it with `python3 scripts/set_secret.py GITHUB_TOKEN`.
 3. `python3 -m factory clone <the repo URL>`
 4. `python3 -m factory preflight` → every line `PASS`. If one fails, the line says what to run.
-5. **Start it for the whole day:** `python3 -m factory day --problem ~/problem.md`
+5. **Start it for the whole day:** press Ctrl-C in the standby window, then type
+   `python3 -m factory day --problem ~/problem.md` in it. (`day` keeps the tile green by itself, and if it is
+   started before the app is cloned or the problem saved, it waits in standby and starts on its own.)
 6. Open **http://127.0.0.1:8800** (the control screen) on a second screen. Do not close the Terminal window.
 
 From step 5 on: hands off.
