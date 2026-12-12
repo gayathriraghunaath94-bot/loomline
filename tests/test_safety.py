@@ -339,5 +339,17 @@ class Faster(unittest.TestCase):
             cli.cmd_preflight = old_pf
 
 
+class SmallPlans(unittest.TestCase):
+    def test_too_many_tasks_are_merged_by_area(self):
+        from factory.pipeline import merge_tasks
+        ts = [{"id": i, "area": a, "title": f"t{i}", "files": [f"f{i}"]}
+              for i, a in enumerate(["api"] * 7 + ["web"] * 3, 1)]
+        out = merge_tasks(ts, 6)
+        self.assertEqual([t["area"] for t in out], ["api", "web"])
+        self.assertEqual(out[0]["files"], [f"f{i}" for i in range(1, 8)])
+        many = [{"id": i, "area": a, "title": "t"} for i, a in enumerate("abababab", 1)]
+        self.assertEqual(len(merge_tasks(many, 6)), 6)
+
+
 if __name__ == "__main__":
     unittest.main()

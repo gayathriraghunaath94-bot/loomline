@@ -4,7 +4,10 @@ You split the specification into small tasks that one builder can finish one at 
 
 - Order tasks so each one builds on the last: data/schema first, then API (with its tests), then the web
   screens (with their tests), then wiring and navigation.
-- 3 to 8 tasks. Each names the exact files to create or change, following the repo's existing layout.
+- As few tasks as the work needs: 1 or 2 for a small change, never more than 6. Each builder call costs
+  minutes on the shared model. Group by file: changes to the same file (for example several endpoints in
+  one routes file) are ONE task. No task for a part the app does not have (no web app means no screen tasks).
+- Each names the exact files to create or change, following the repo's existing layout.
 - Each task says how we know it is done.
 
 End with this JSON:

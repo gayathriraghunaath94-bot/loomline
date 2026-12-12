@@ -72,6 +72,18 @@ class SealingTest(unittest.TestCase):
         self.assertEqual(sealed, ["src/notes.acceptance.test.ts"])
         self.assertEqual((work / "src" / "app.test.ts").read_text(), ORIGINAL)
 
+    def test_edit_of_an_earlier_acceptance_file_gets_a_clean_name(self):
+        def author(work):
+            (work / "src" / "app.test.ts").write_text(ORIGINAL + ADDED)
+        line, work = self.make_line(author)
+        (work / "src" / "app.acceptance.test.ts").write_text(ORIGINAL)  # from an earlier job
+        git(work, "add", "."); git(work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "earlier")
+        (work / "src" / "app.acceptance.test.ts").write_text(ORIGINAL + ADDED)
+        line.agents = SimpleNamespace(call=lambda *a, **k: (work / "src" / "app.acceptance.test.ts").write_text(ORIGINAL + ADDED))
+        sealed, _ = self.seal(line, work)
+        self.assertEqual(sealed, ["src/app-2.acceptance.test.ts"])
+        self.assertEqual((work / "src" / "app.acceptance.test.ts").read_text(), ORIGINAL)
+
 
 if __name__ == "__main__":
     unittest.main()

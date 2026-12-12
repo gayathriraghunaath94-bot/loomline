@@ -146,6 +146,9 @@ class Line:
         plan = self.ask_json("architect", "blueprint", task, log_dir) or {
             "tasks": [{"id": 1, "title": job["title"], "area": "full-stack", "files": [], "done_when": "spec met"}]}
         tasks = plan.get("tasks") or []
+        if len(tasks) > int(self.cfg.get("max_tasks", 6)):
+            tasks = plan["tasks"] = merge_tasks(tasks, int(self.cfg.get("max_tasks", 6)))
+            self.state.log(f"Plan had too many small tasks; merged into {len(tasks)} (fewer builder calls)")
         self.state.set(progress={"done": 0, "total": len(tasks)})
         write(log_dir / "plan.json", json.dumps(plan, indent=2))
         return plan
@@ -170,7 +173,11 @@ class Line:
                 # The test author edited one of the app's own test files. Never seal over it: keep the
                 # edited copy as a new acceptance file beside it, and the original file stays untouched.
                 stem, _, ext = name.partition(".test.") if ".test." in name else name.partition(".spec.")
-                target = str(Path(f).with_name(f"{stem}.acceptance.test.{ext}"))
+                base, n = stem.removesuffix(".acceptance"), 1
+                target = str(Path(f).with_name(f"{base}.acceptance.test.{ext}"))
+                while (self.repo.path / target).exists():  # app.acceptance.test.ts taken: app-2.acceptance...
+                    n += 1
+                    target = str(Path(f).with_name(f"{base}-{n}.acceptance.test.{ext}"))
                 self.state.log(f"Test author edited {f}; sealed as {target}, original kept as it was")
             if (self.repo.path / target).exists() and target != f:
                 continue  # never overwrite a file that is already in the app
@@ -638,6 +645,26 @@ class Line:
                   f"- Tests at ship time: {s['tests']['passed']} passed, {s['tests']['failed']} failed.",
                   "- Models: " + (", ".join(s["usage"]["by_model"]) or "see config"), ""]
         return "\n".join(lines)
+
+
+def merge_tasks(tasks: list, limit: int) -> list:
+    """Join neighbouring tasks of the same area until the plan has at most `limit` tasks."""
+    merged = []
+    for t in tasks:
+        if merged and merged[-1].get("area") == t.get("area"):
+            m = merged[-1]
+            m["title"] = f"{m['title']}; {t.get('title', '')}"[:300]
+            m["files"] = list(dict.fromkeys((m.get("files") or []) + (t.get("files") or [])))
+            m["done_when"] = f"{m.get('done_when', '')}; {t.get('done_when', '')}".strip("; ")
+        else:
+            merged.append(dict(t))
+    while len(merged) > limit:  # still too many: join the last two
+        last = merged.pop()
+        merged[-1]["title"] = f"{merged[-1]['title']}; {last.get('title', '')}"[:300]
+        merged[-1]["files"] = list(dict.fromkeys((merged[-1].get("files") or []) + (last.get("files") or [])))
+    for i, t in enumerate(merged, 1):
+        t["id"] = i
+    return merged
 
 
 def clone(url: str, dest: Path, token: str):
