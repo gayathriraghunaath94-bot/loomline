@@ -16,7 +16,8 @@ from .util import ROOT, run, write
 ROLE_DIR = ROOT / "agents"
 
 
-def write_harness_config(workspace: Path, model: str, meter_port: int) -> None:
+def write_harness_config(workspace: Path, model: str, meter_port: int, context: int = 131072,
+                         output: int = 16384) -> None:
     """Point OpenCode at the meter. The file sits in the app folder but is git-excluded,
     so it never reaches a commit. Format checked against OpenCode 1.19 (`opencode models`)."""
     provider, _, model_id = model.partition("/")
@@ -26,12 +27,12 @@ def write_harness_config(workspace: Path, model: str, meter_port: int) -> None:
         "provider": {
             provider: {
                 "npm": "@ai-sdk/openai-compatible",
-                "name": "Free models via the Loomline meter",
+                "name": "Event model via the Loomline meter",
                 "options": {
                     "baseURL": f"http://127.0.0.1:{meter_port}/v1",
                     "apiKey": "{env:LOOMLINE_METER_KEY}",
                 },
-                "models": {model_id: {"name": model_id}},
+                "models": {model_id: {"name": model_id, "limit": {"context": context, "output": output}}},
             }
         },
     }
@@ -68,7 +69,8 @@ class AgentRunner:
         prompt = self.role_prompt(role) + "\n\n---\n\n# Your task now\n\n" + task
         prompt_file = write(log_dir / f"{name}.prompt.md", prompt)
         if "opencode" in self.cfg["agent_command"]:
-            write_harness_config(Path(self.cfg["workspace"]), model, self.cfg["meter_port"])
+            write_harness_config(Path(self.cfg["workspace"]), model, self.cfg["meter_port"],
+                                 self.cfg.get("context_window", 131072))
         cmd = self.cfg["agent_command"].format(model=model, prompt_file=shlex.quote(str(prompt_file)), role=role, root=shlex.quote(str(ROOT)))
         self.state.bump("agents_active")
         try:

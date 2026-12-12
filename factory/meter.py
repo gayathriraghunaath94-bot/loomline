@@ -8,6 +8,7 @@ accepts an OpenAI-compatible base URL, and makes swapping provider a one-line ch
 from __future__ import annotations
 
 import json
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -26,6 +27,11 @@ def _read_usage(payload: dict):
     return (int(u.get("prompt_tokens") or u.get("input_tokens") or 0),
             int(u.get("completion_tokens") or u.get("output_tokens") or 0),
             int(details.get("cached_tokens") or 0))
+
+
+RETRY_CODES = (429, 502, 503, 504)  # the event's model server: "a GPU is restarting or busy, wait 10-20 s"
+RETRY_WAIT = [10, 20, 30, 45]
+RETRIES = len(RETRY_WAIT)
 
 
 def make_handler(upstream: str, api_key: str, state: State):
@@ -57,11 +63,19 @@ def make_handler(upstream: str, api_key: str, state: State):
             headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
+            headers["User-Agent"] = "loomline-factory/1.0"
             req = urllib.request.Request(upstream + path, data=body, method=method, headers=headers)
             try:
-                resp = urllib.request.urlopen(req, timeout=600)
-            except urllib.error.HTTPError as e:
-                resp = e
+                for attempt in range(RETRIES + 1):
+                    try:
+                        resp = urllib.request.urlopen(req, timeout=600)
+                        break
+                    except urllib.error.HTTPError as e:
+                        resp = e
+                        if e.code not in RETRY_CODES or attempt == RETRIES:
+                            break
+                        state.log(f"Model server busy ({e.code}), retrying in {RETRY_WAIT[attempt]} s")
+                        time.sleep(RETRY_WAIT[attempt])
             except Exception as e:  # noqa: BLE001
                 msg = json.dumps({"error": {"message": f"meter could not reach provider: {e}"}}).encode()
                 self.send_response(502)

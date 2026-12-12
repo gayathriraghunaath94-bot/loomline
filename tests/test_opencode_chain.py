@@ -68,7 +68,7 @@ class OpenCodeChainTest(unittest.TestCase):
             self.assertIn("LOOMLINE-OK", reply)
             usage = state.snapshot()["usage"]
             self.assertGreaterEqual(usage["llm_calls"], 1)
-            self.assertGreaterEqual(usage["by_model"]["qwen3-coder"]["input_tokens"], 1000)
+            self.assertGreaterEqual(usage["by_model"]["qwen3-coder-next"]["input_tokens"], 1000)
             self.assertTrue(list((work / "logs").glob("*.prompt.md")))
             excluded = (work / ".git" / "info" / "exclude").read_text()
             self.assertIn("opencode.json", excluded)

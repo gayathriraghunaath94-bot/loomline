@@ -133,6 +133,27 @@ any free OpenAI-compatible provider works for practice, for example a free model
 (model names ending in `:free`) or a free tier elsewhere. Remember: about 60 teams share one office network,
 so expect rate limits. You need two things: a **base URL** and an **API key**.
 
+**On the day (12 Dec) the organisers emailed each team two tokens and a one-page guide:**
+
+| What | Where it goes | Notes |
+|---|---|---|
+| LLM token (starts `llm_`), base URL, model `qwen3-coder-next` | `LLM_API_KEY`, `LLM_BASE_URL` in `.env` | Free 10am to 7pm on the day only. Holds 131,072 tokens. |
+| Factory floor token (starts `ft_`) and its address | `FLOOR_TOKEN`, `FLOOR_URL` in `.env` (address without `/v1/events`) | Sends our status to the big screen. |
+
+Save each with `python3 scripts/set_secret.py NAME` so it never shows on screen. Never commit them, and never
+paste them anywhere public. If one leaks, reply to the organisers' email for a new one.
+
+What their guide means for the factory, all already handled:
+- The model is shared by every team on two GPUs, about 12 to 15 words a second. Loomline runs one agent at
+  a time, as asked, and a small job takes roughly an hour at that speed. Start as soon as the problem is out.
+- "502 or 503: a GPU is restarting, wait 10 to 20 seconds": the meter now waits and retries by itself.
+- The big screen sits behind Cloudflare, which blocks Python's default name (`403, error code 1010`). The
+  factory sends its own name, `loomline-factory/1.0`.
+- Test the screen without marking yourself finished: `python3 -m factory report-test` (sends the station
+  list and one status, never "done"). Expect HTTP 202 and our team name in the reply.
+
+The OpenRouter key from practice stays in `.env` as `OPENROUTER_API_KEY`, a backup if the event model fails.
+
 Pick models per role in `config/factory.json`. A good default: the strongest coding model you have for
 `builder` and `test_author`; a different model for `reviewer` if you have one (a second pair of eyes works
 better when it thinks differently).

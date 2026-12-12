@@ -17,6 +17,8 @@ from collections import deque
 
 from .state import State
 
+USER_AGENT = "loomline-factory/1.0"
+
 
 class Reporter:
     def __init__(self, url: str, token: str, state: State, interval: int = 60):
@@ -51,6 +53,7 @@ class Reporter:
             req = urllib.request.Request(self.url, data=body, method="POST", headers={
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
+                "User-Agent": USER_AGENT,  # the floor sits behind Cloudflare, which blocks Python's default (1010)
             })
             with urllib.request.urlopen(req, timeout=5) as r:
                 self.last_reply = r.read(2000).decode("utf-8", "replace")
