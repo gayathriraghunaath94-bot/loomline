@@ -235,9 +235,67 @@ def cmd_report_test(args):
     return 0
 
 
+STANDBY_NOW = "Factory online, waiting for the problem statement"
+
+
+def _ready(cfg: dict, problem: str | None) -> tuple[bool, str]:
+    """Can the real run start? The app is cloned and the problem file is written (and not still changing)."""
+    ws = Path(cfg["workspace"])
+    if run("git rev-parse --verify -q HEAD", ws, timeout=30)[0] != 0 if (ws / ".git").exists() else True:
+        return False, "the app is not cloned yet (python3 -m factory clone <repo URL>)"
+    if problem:
+        p = Path(problem).expanduser()
+        if not p.is_file() or not p.read_text().strip():
+            return False, f"the problem file {problem} is not written yet"
+        if time.time() - p.stat().st_mtime < 20:
+            return False, "the problem file was just saved; waiting 20 s in case it is still being edited"
+    return True, ""
+
+
+def standby(cfg: dict, until=None, no_report: bool = False) -> bool:
+    """Keep the big-screen tile green (a heartbeat every 60 s) while nothing is running yet.
+    Returns True when `until()` says go, False if a person pressed Ctrl-C."""
+    state = State(ROOT / "runs" / "standby", STAGES)
+    state.set(now=STANDBY_NOW)
+    reporter = Reporter("", "", state) if no_report else _reporter(state)
+    if reporter.finished:
+        print("This team already sent done to the big screen; standby sends nothing (it would clear the finish time).")
+    reporter.pipeline() if not reporter.finished else None
+    print(f"Standby: telling the big screen every 60 s: {STANDBY_NOW}. Ctrl-C to stop.", flush=True)
+    last_reason, beat = None, 0.0
+    try:
+        while True:
+            if until:
+                go, reason = until()
+                if go:
+                    return True
+                if reason != last_reason:
+                    print(f"[standby] waiting: {reason}", flush=True)
+                    last_reason = reason
+            if time.time() - beat >= 60:
+                code = reporter.heartbeat()
+                beat = time.time()
+                if code not in (None, 200, 202):
+                    print(f"[standby] big screen replied HTTP {code}: {reporter.last_reply}"[:300], flush=True)
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print("Standby stopped.")
+        return False
+
+
+def cmd_standby(args):
+    standby(_cfg(args), no_report=args.no_report)
+    return 0
+
+
 def cmd_day(args):
     """Supervisor. Starts `run` and starts it again whenever it stops, so no person has to restart it (a
     restart by a person counts as an intervention). Ctrl-C here stops everything."""
+    cfg = _cfg(args)
+    if not _ready(cfg, args.problem)[0]:
+        if not standby(cfg, until=lambda: _ready(cfg, args.problem), no_report=args.no_report):
+            return 0
+        print("[loomline] the app and the problem are ready: starting the factory", flush=True)
     restarts = 0
     while True:
         cmd = [sys.executable, "-m", "factory"] + (["--config", args.config] if args.config else []) + ["run"]
@@ -281,6 +339,9 @@ def main(argv=None):
     p.add_argument("--restart", action="store_true", help="say this run is a restart by a person (counted)")
     p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")
     p.add_argument("--auto-restart", action="store_true", help=argparse.SUPPRESS)
+    p = sub.add_parser("standby", help="before the reveal: keep the big-screen tile green, waiting for the problem")
+    p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")
+    p.set_defaults(fn=cmd_standby)
     p = sub.add_parser("day", help="the whole day with nobody at the keyboard: runs the factory, restarts it if it stops")
     p.add_argument("--problem", help="problem statement file")
     p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")

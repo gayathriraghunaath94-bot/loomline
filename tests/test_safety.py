@@ -185,14 +185,15 @@ class NobodyAtTheKeyboard(unittest.TestCase):
     def test_supervisor_restarts_a_stopped_factory(self):
         import factory.__main__ as cli
         calls, codes = [], [1, -9, 0]
-        old_call, old_sleep = cli.subprocess.call, cli.time.sleep
+        old_call, old_sleep, old_ready = cli.subprocess.call, cli.time.sleep, cli._ready
         cli.subprocess.call = lambda cmd, cwd=None: calls.append(cmd) or codes.pop(0)
         cli.time.sleep = lambda s: None
+        cli._ready = lambda cfg, problem: (True, "")
         try:
             args = cli.argparse.Namespace(config=None, problem="problem.md", no_report=True)
             self.assertEqual(cli.cmd_day(args), 0)
         finally:
-            cli.subprocess.call, cli.time.sleep = old_call, old_sleep
+            cli.subprocess.call, cli.time.sleep, cli._ready = old_call, old_sleep, old_ready
         self.assertEqual(len(calls), 3)  # crashed, killed, then finished normally: no more restarts
         self.assertNotIn("--auto-restart", calls[0])
         self.assertIn("--auto-restart", calls[1])
@@ -214,6 +215,23 @@ class NobodyAtTheKeyboard(unittest.TestCase):
         decided = [d["question"] for d in line.state.snapshot()["decisions"]]
         self.assertEqual(decided, ["Trim names?", "Plain string question?"])
         self.assertEqual(line.state.snapshot()["human_interventions"], 0)
+
+
+class WaitingForTheReveal(unittest.TestCase):
+    def test_day_starts_only_when_app_and_problem_are_ready(self):
+        import factory.__main__ as cli
+        empty = Path(tempfile.mkdtemp())
+        self.assertFalse(cli._ready({"workspace": str(empty / "app")}, "x.md")[0])  # not cloned
+        work = git_repo()
+        cfg = {"workspace": str(work)}
+        missing = str(empty / "problem.md")
+        self.assertFalse(cli._ready(cfg, missing)[0])  # no problem file yet
+        (empty / "problem.md").write_text("# Title\nbody")
+        self.assertFalse(cli._ready(cfg, missing)[0])  # just saved: maybe still being edited
+        old = cli.time.time() - 60
+        os.utime(empty / "problem.md", (old, old))
+        self.assertTrue(cli._ready(cfg, missing)[0])
+        self.assertTrue(cli._ready(cfg, None)[0])  # problem comes as a GitHub issue
 
 
 if __name__ == "__main__":
