@@ -231,6 +231,30 @@ python3 -m factory run --problem PROBLEM.md --no-watch
 Read `factory-logs/` afterwards. If an agent misunderstood something, improve its file in `agents/`.
 **That is how you make the factory better: you edit the instructions, never the app's code.**
 
+To practise without spending your free requests on long waits, copy your settings into a practice file with
+one build round and a short question timeout, and point the run at it:
+
+```bash
+python3 -m factory --config config/practice.local.json run --problem runs/practice-problem.md --no-watch
+```
+
+Each check's full output is saved in `runs/<run>/gates/`, so you can see exactly what the factory saw.
+
+**What the first practice run (12 Dec) showed.** Problem: "pin important notes" on the notes app.
+
+| Station | Result |
+|---|---|
+| intake, blueprint | Spec written, 2 decisions logged, 4 tasks planned |
+| sealed-tests | 7 acceptance tests written from the spec before any code |
+| build | Correct code first time: all 10 tests pass (3 old + 7 sealed) |
+| verify, design-qa | Checks passed; design QA skipped because no screen changed |
+| review | Stopped: OpenRouter's free limit (50 requests a day) ran out after 47 calls |
+
+Lessons: one small job takes about 50 model calls, so the free tier allows about one practice run a day.
+On the day, use the organisers' model source, or buy $10 of OpenRouter credit (raises the limit to
+1,000 a day). The run also led to two fixes: acceptance tests now always go into their own new file
+(the app's own tests are never touched), and design QA is skipped when no screen changed.
+
 ### Step 13. Publish this factory as a public repo
 
 ```bash
