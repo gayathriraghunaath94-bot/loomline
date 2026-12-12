@@ -124,7 +124,11 @@ def cmd_run(args):
     cfg = _cfg(args)
     run_dir = ROOT / "runs" / time.strftime("%Y%m%d-%H%M%S")
     state = State(run_dir, STAGES)
-    reporter = _reporter(state)
+    if args.no_report or cfg.get("report") is False:
+        reporter = Reporter("", "", state)  # practice: nothing reaches the big screen, so no early "done"
+        print("Big screen: off for this run (practice)")
+    else:
+        reporter = _reporter(state)
     if os.environ.get("LLM_BASE_URL"):
         meter.start(os.environ["LLM_BASE_URL"], os.environ.get("LLM_API_KEY", ""), state, cfg["meter_port"])
     dashboard.serve(cfg["dashboard_port"], Path(cfg["workspace"]), run_dir, background=True)
@@ -230,6 +234,7 @@ def main(argv=None):
     p.add_argument("--problem", help="problem statement file (path, or relative to the workspace)")
     p.add_argument("--no-watch", action="store_true", help="stop after the problem instead of watching issues")
     p.add_argument("--restart", action="store_true", help="say this run is a restart by a person (counted)")
+    p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("answer"); p.add_argument("qid"); p.add_argument("text"); p.set_defaults(fn=cmd_answer)
     p = sub.add_parser("note"); p.add_argument("text"); p.set_defaults(fn=cmd_note)
