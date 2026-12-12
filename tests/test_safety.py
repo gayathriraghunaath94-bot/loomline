@@ -584,5 +584,34 @@ class BackupModel(unittest.TestCase):
             m.shutdown(); event.shutdown(); backup.shutdown()
 
 
+class ScreenForgetsStages(unittest.TestCase):
+    def test_stages_are_sent_again_when_the_screen_asks(self):
+        from factory.reporter import Reporter
+        got, known = [], {"stages": False}
+
+        class Floor(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                e = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                got.append(e["type"])
+                if e["type"] == "pipeline":
+                    known["stages"] = True
+                ok = known["stages"]
+                body = b'{"ok":true}' if ok else b'{"error":"invalid event","problems":["send your stages first"]}'
+                self.send_response(202 if ok else 400); self.send_header("Content-Length", str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Floor)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            state = State(Path(tempfile.mkdtemp()), STAGES)
+            r = Reporter(f"http://127.0.0.1:{srv.server_address[1]}/v1/events", "ft_x", state)
+            self.assertEqual(r.heartbeat(), 202)
+            self.assertEqual(got, ["heartbeat", "pipeline", "heartbeat"])
+        finally:
+            srv.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

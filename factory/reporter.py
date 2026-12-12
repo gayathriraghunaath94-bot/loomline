@@ -45,7 +45,16 @@ class Reporter:
         return bool(self.url and self.token)
 
     def send(self, event: dict) -> int | None:
-        """POST one event. Returns the HTTP status, or None if it did not go out."""
+        """POST one event. Returns the HTTP status, or None if it did not go out.
+        If the screen has forgotten our stages (it then rejects every event), send them again and retry once."""
+        code = self._send_once(event)
+        if code == 400 and event.get("type") != "pipeline" and "stages first" in (self.last_reply or ""):
+            s = self.state.snapshot()
+            if self._send_once({"type": "pipeline", "stages": s["stages"], "stage": s["stage"]}) in (200, 202):
+                code = self._send_once(event)
+        return code
+
+    def _send_once(self, event: dict) -> int | None:
         if not self.enabled:
             return None
         with self._lock:  # the timer thread and the main loop both send

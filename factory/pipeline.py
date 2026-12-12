@@ -103,6 +103,7 @@ class Line:
         if not ok:
             self.state.set(status="blocked", now="Install failed: " + tail(out, 3)[:150])
             raise RuntimeError("install failed:\n" + tail(out, 40))
+        self.local_setup()
         self.gate("db_reset")
         _, out = self.gate("test")
         self.baseline = count_tests(out)
@@ -261,6 +262,26 @@ class Line:
         finally:
             self._reseal(sealed)
         return not problems, "\n\n".join(notes + problems)
+
+    def local_setup(self):
+        """The app's one-time local set-up from its README: a .env from .env.example (git-ignored, local defaults
+        only) and its database container (`db:up`), so the database reset and the tests can run."""
+        app = self.repo.path
+        if not (app / ".env").exists() and (app / ".env.example").exists():
+            (app / ".env").write_text((app / ".env.example").read_text())
+            self.state.log("Created the app's local .env from .env.example")
+        try:
+            scripts = json.loads((app / "package.json").read_text()).get("scripts", {})
+        except (OSError, ValueError):
+            scripts = {}
+        if "db:up" in scripts:
+            code, out = run("pnpm db:up", app, timeout=300)
+            self.state.log("Database container started" if code == 0 else "Could not start the database: " + tail(out, 2)[:150])
+            if code == 0:
+                for _ in range(30):  # wait until it accepts connections
+                    if run("docker compose exec -T db pg_isready", app, timeout=10)[0] == 0:
+                        break
+                    time.sleep(2)
 
     def _keep_added_tests(self, f: str) -> str | None:
         """The builder added tests inside an existing test file. Keep its version as a NEW file beside it (the
