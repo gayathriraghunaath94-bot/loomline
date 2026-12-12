@@ -145,7 +145,8 @@ paste them anywhere public. If one leaks, reply to the organisers' email for a n
 
 What their guide means for the factory, all already handled:
 - The model is shared by every team on two GPUs, about 12 to 15 words a second. Loomline runs one agent at
-  a time, as asked, and a small job takes roughly an hour at that speed. Start as soon as the problem is out.
+  a time, as asked. In practice a small job took 14 minutes from start to push (47 model calls). The real
+  problem is bigger: expect an hour or more. Start as soon as the problem is out.
 - "502 or 503: a GPU is restarting, wait 10 to 20 seconds": the meter now waits and retries by itself.
 - The big screen sits behind Cloudflare, which blocks Python's default name (`403, error code 1010`). The
   factory sends its own name, `loomline-factory/1.0`.
@@ -270,6 +271,13 @@ Each check's full output is saved in `runs/<run>/gates/`, so you can see exactly
 | build | Correct code first time: all 10 tests pass (3 old + 7 sealed) |
 | verify, design-qa | Checks passed; design QA skipped because no screen changed |
 | review | Stopped: OpenRouter's free limit (50 requests a day) ran out after 47 calls |
+
+**Second practice run (12 Dec, the event's model, reporting to the local fake screen):** shipped in 14 minutes,
+1 round, 12 tests passing (3 original + 9 sealed acceptance tests), 47 model calls. The screen got 22 messages, the
+longest silence was 60 s (STALLED is 180 s), nothing after "done". The run caught two more things, both fixed: the
+builder appended its tests to an existing test file (the factory put the file back, so those tests were lost; it
+now writes new test files), and the reviewer flagged correct code (JavaScript's sort is stable; it now has to
+show a concrete wrong result).
 
 Lessons: one small job takes about 50 model calls, so the free tier allows about one practice run a day.
 On the day, use the organisers' model source, or buy $10 of OpenRouter credit (raises the limit to
