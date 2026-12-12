@@ -130,7 +130,8 @@ class Line:
         spec["open_questions"] = questions
         for q in questions[:6]:
             options = q.get("options") or []
-            default = q.get("recommended") or (options[0] if options else "Use the simplest reading of the spec")
+            default = option_text(q.get("recommended"), options) or \
+                (options[0] if options else "Use the simplest reading of the spec")
             if q.get("blocking") and self.desk and self.cfg.get("ask_humans", True):
                 q["answer"] = self.desk.ask(q.get("question", "?"), options, default, q.get("why", ""))
             else:
@@ -678,6 +679,20 @@ class Line:
                   f"- Tests at ship time: {s['tests']['passed']} passed, {s['tests']['failed']} failed.",
                   "- Models: " + (", ".join(s["usage"]["by_model"]) or "see config"), ""]
         return "\n".join(lines)
+
+
+def option_text(choice, options: list) -> str:
+    """Turn a bare pick like "A" or "Option 2" into the option's own words, so a reader sees the decision."""
+    choice = str(choice or "").strip()
+    m = re.fullmatch(r"(?:option\s*)?([A-Za-z]|\d+)[.):]?", choice, re.I)
+    if not (m and options):
+        return choice
+    key = m.group(1)
+    for o in options:  # options labelled "A: ...", "B) ..."
+        if re.match(rf"\s*{re.escape(key)}\s*[:.)-]", str(o), re.I):
+            return str(o)
+    i = int(key) - 1 if key.isdigit() else ord(key.upper()) - ord("A")
+    return str(options[i]) if 0 <= i < len(options) else choice
 
 
 def failing_test_code(output: str, files: list, limit: int = 12000) -> str:

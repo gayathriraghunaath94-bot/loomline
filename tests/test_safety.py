@@ -391,5 +391,15 @@ class BuilderSeesWhatFails(unittest.TestCase):
         self.assertIn("going back to round 1", (line.run_dir / "events.log").read_text())
 
 
+class ReadableDecisions(unittest.TestCase):
+    def test_a_bare_letter_becomes_the_option_text(self):
+        from factory.pipeline import option_text
+        opts = ["A: 400 Bad Request", "B: 422 Unprocessable Entity"]
+        self.assertEqual(option_text("A", opts), "A: 400 Bad Request")
+        self.assertEqual(option_text("Option B", opts), "B: 422 Unprocessable Entity")
+        self.assertEqual(option_text("2", ["keep", "drop"]), "drop")
+        self.assertEqual(option_text("Keep it pinned", opts), "Keep it pinned")
+
+
 if __name__ == "__main__":
     unittest.main()
