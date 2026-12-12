@@ -93,7 +93,7 @@ class ShipOnlySafeWork(unittest.TestCase):
         calls = {"ship": [], "clean": 0}
         line.intake = lambda job, log_dir: {}
         line.blueprint = lambda job, spec, log_dir: {"tasks": []}
-        line.seal_tests = lambda spec, log_dir, sealed_dir: []
+        line.seal_tests = lambda spec, log_dir, sealed_dir, before_collect=None: []
         line.build = lambda *a: None
 
         def verify(sealed, sealed_dir):
@@ -113,7 +113,7 @@ class ShipOnlySafeWork(unittest.TestCase):
     def test_failing_acceptance_tests_are_not_committed(self):
         line, calls = self.stub(safe=True, acceptance_ok=False)
         self.assertTrue(line.run_job({"title": "x", "body": "x"}))
-        self.assertEqual(calls["ship"], [{"with_tests": False}])
+        self.assertEqual(calls["ship"], [{"with_tests": False, "readme": False}])  # README after done
 
     def test_a_crashing_job_does_not_stop_the_factory(self):
         line, _ = self.stub(safe=True, acceptance_ok=True)
@@ -255,6 +255,88 @@ class CommandsReachTheRightCode(unittest.TestCase):
         run_args = seen[0][1]
         self.assertTrue(run_args.restart and run_args.auto_restart and run_args.no_report)
         self.assertEqual(seen[1][1].problem, "p.md")
+
+
+class Faster(unittest.TestCase):
+    def test_architect_and_test_author_work_at_the_same_time(self):
+        import time as _t
+        line = make_line(git_repo())
+        spans = {}
+        line.intake = lambda job, log_dir: {}
+
+        def blueprint(job, spec, log_dir):
+            spans["architect"] = (_t.time(), _t.sleep(0.4) or _t.time())
+            return {"tasks": []}
+
+        def seal_tests(spec, log_dir, sealed_dir, before_collect=None):
+            start = _t.time(); _t.sleep(0.4)
+            before_collect()  # the architect must be finished before the tests are collected
+            spans["tests"] = (start, _t.time())
+            self.assertIn("architect", spans)
+            return []
+        line.blueprint, line.seal_tests = blueprint, seal_tests
+        line.build = lambda *a: None
+        class Stop(Exception):
+            pass
+
+        def verify(*a):
+            raise Stop("stop after planning")
+        line.verify = verify
+        with self.assertRaises(Stop):
+            line.run_job({"title": "x", "body": "x"})
+        a, t = spans["architect"], spans["tests"]
+        self.assertLess(max(a[0], t[0]), min(a[1], t[1]))  # the two overlapped
+
+    def test_an_architect_error_reaches_the_job(self):
+        line = make_line(git_repo())
+        line.intake = lambda job, log_dir: {}
+        line.blueprint = lambda *a: (_ for _ in ()).throw(ValueError("bad plan"))
+        line.seal_tests = lambda spec, log_dir, sealed_dir, before_collect=None: before_collect() or []
+        self.assertFalse(line.safe_job({"title": "x", "body": "x"}))
+        self.assertIn("ValueError: bad plan", (line.run_dir / "events.log").read_text())
+
+    def test_readme_waits_until_done_is_sent(self):
+        work = git_repo()
+        line = make_line(work)
+        line.cfg["git"]["push"] = False
+        order = []
+        line.reporter.done = lambda msg: order.append("done")
+
+        def scribe(role, station, task, cwd, log_dir):
+            order.append(role)
+            (work / "README.md").write_text("# App\n\nNew feature.\n")
+            (work / "src" / "app.ts").write_text("scribe must not change code")
+            return "ok"
+        line.agents.call = scribe
+        log_dir = work / "factory-logs" / "job"
+        write_spec = log_dir / "spec.md"
+        write_spec.parent.mkdir(parents=True); write_spec.write_text("spec")
+        line.shipped_any = True
+        line.readme_pending = ({}, log_dir, "1 file changed")
+        line.after_first_ship()
+        self.assertEqual(order, ["done", "scribe"])
+        self.assertEqual(line.repo.git("log -1 --format=%s")[1].strip(), "docs: README for the shipped feature")
+        self.assertEqual((work / "src" / "app.ts").read_text(), "export const a = 1;\n")
+
+    def test_day_repo_clones_or_reuses(self):
+        import factory.__main__ as cli
+        self.assertTrue(cli._same_repo("https://github.com/A/b.git", "https://github.com/a/B/"))
+        self.assertTrue(cli._same_repo("git@github.com:a/b.git", "https://github.com/a/b"))
+        self.assertFalse(cli._same_repo("https://github.com/a/b", "https://github.com/a/c"))
+        origin = git_repo()
+        root = Path(tempfile.mkdtemp())
+        ws = root / "app"
+        (ws / "stale").mkdir(parents=True)  # an old practice folder
+        old_pf = cli.cmd_preflight
+        cli.cmd_preflight = lambda args: 0
+        try:
+            self.assertTrue(cli.prepare_repo({"workspace": str(ws)}, str(origin)))
+            self.assertTrue((ws / "src" / "app.ts").exists())
+            self.assertEqual(len(list(root.glob("app-old-*"))), 1)  # moved aside, not deleted
+            self.assertTrue(cli.prepare_repo({"workspace": str(ws)}, str(origin)))  # same repo: reused
+            self.assertEqual(len(list(root.glob("app-old-*"))), 1)
+        finally:
+            cli.cmd_preflight = old_pf
 
 
 if __name__ == "__main__":

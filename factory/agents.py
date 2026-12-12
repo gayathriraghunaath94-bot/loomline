@@ -7,13 +7,18 @@ Every call writes two files into factory-logs/<job>/ inside the app repo:
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import threading
 from pathlib import Path
 
 from .state import State
 from .util import ROOT, run, scrub, scrub_paths, write
 
 ROLE_DIR = ROOT / "agents"
+
+
+_config_lock = threading.Lock()
 
 
 def write_harness_config(workspace: Path, model: str, meter_port: int, context: int = 131072,
@@ -36,8 +41,15 @@ def write_harness_config(workspace: Path, model: str, meter_port: int, context: 
             }
         },
     }
-    write(workspace / "opencode.json", json.dumps(cfg, indent=2))
-    exclude_local_files(workspace)
+    text = json.dumps(cfg, indent=2)
+    target = workspace / "opencode.json"
+    with _config_lock:
+        if not target.is_file() or target.read_text() != text:
+            # Written whole and swapped in, so an agent starting at the same moment never reads half a file.
+            tmp = workspace / f".opencode.json.{threading.get_ident()}.tmp"
+            write(tmp, text)
+            os.replace(tmp, target)
+        exclude_local_files(workspace)
 
 
 def exclude_local_files(workspace: Path) -> None:
@@ -45,7 +57,7 @@ def exclude_local_files(workspace: Path) -> None:
     exclude = workspace / ".git" / "info" / "exclude"
     if exclude.parent.exists():
         lines = exclude.read_text().splitlines() if exclude.exists() else []
-        for entry in ("opencode.json", ".loomline/"):
+        for entry in ("opencode.json", ".opencode.json.*.tmp", ".loomline/"):
             if entry not in lines:
                 lines.append(entry)
         exclude.write_text("\n".join(lines) + "\n")
@@ -56,6 +68,7 @@ class AgentRunner:
         self.cfg = cfg
         self.state = state
         self.counter = 0
+        self._count_lock = threading.Lock()
 
     def role_prompt(self, role: str) -> str:
         shared = (ROLE_DIR / "_shared.md").read_text()
@@ -63,9 +76,11 @@ class AgentRunner:
 
     def call(self, role: str, station: str, task: str, cwd: Path, log_dir: Path) -> str:
         """Ask one agent to do one thing. Returns its reply text ('' on failure)."""
-        self.counter += 1
+        with self._count_lock:
+            self.counter += 1
+            number = self.counter
         model = self.cfg["models"].get(role, self.cfg["models"]["builder"])
-        name = f"{self.counter:02d}-{station}-{role}"
+        name = f"{number:02d}-{station}-{role}"
         prompt = self.role_prompt(role) + "\n\n---\n\n# Your task now\n\n" + task
         prompt_file = write(log_dir / f"{name}.prompt.md", scrub_paths(prompt, self.cfg["workspace"]))
         if "opencode" in self.cfg["agent_command"]:

@@ -34,6 +34,8 @@ from .util import ROOT, load_env, run, write
 
 
 def _cfg(args) -> dict:
+    if getattr(args, "_cfg", None):
+        return args._cfg
     load_env(ROOT / ".env")
     path = Path(args.config) if getattr(args, "config", None) else None
     return config_mod.load(path)
@@ -247,8 +249,8 @@ def _ready(cfg: dict, problem: str | None) -> tuple[bool, str]:
         p = Path(problem).expanduser()
         if not p.is_file() or not p.read_text().strip():
             return False, f"the problem file {problem} is not written yet"
-        if time.time() - p.stat().st_mtime < 20:
-            return False, "the problem file was just saved; waiting 20 s in case it is still being edited"
+        if time.time() - p.stat().st_mtime < 10:
+            return False, "the problem file was just saved; waiting 10 s in case it is still being edited"
     return True, ""
 
 
@@ -288,10 +290,46 @@ def cmd_standby(args):
     return 0
 
 
+def _same_repo(a: str, b: str) -> bool:
+    norm = lambda u: re.sub(r"(\.git)?/*$", "", u.strip().lower().replace("git@github.com:", "https://github.com/"))
+    return norm(a) == norm(b)
+
+
+def prepare_repo(cfg: dict, url: str) -> bool:
+    """Clone the app (unless that repo is already there) and run the preflight checks, in one go.
+    An older app folder is moved aside, never deleted."""
+    ws = Path(cfg["workspace"])
+    if (ws / ".git").exists():
+        code, current = run("git remote get-url origin", ws, timeout=30)
+        if code == 0 and _same_repo(current, url):
+            print(f"[loomline] {url} is already cloned; using it", flush=True)
+        else:
+            aside = ws.with_name(f"{ws.name}-old-{time.strftime('%H%M%S')}")
+            ws.rename(aside)
+            print(f"[loomline] a different app was in {ws.name}; moved it to {aside.name}", flush=True)
+    elif ws.exists():
+        aside = ws.with_name(f"{ws.name}-old-{time.strftime('%H%M%S')}")
+        ws.rename(aside)
+    if not (ws / ".git").exists():
+        print(f"[loomline] cloning {url}", flush=True)
+        code, out = clone(url, ws, os.environ.get("GITHUB_TOKEN", ""))
+        if code != 0:
+            print("[loomline] clone failed. Check the URL, and that the GitHub token can see this repo "
+                  "(runbook, step 2).\n" + out.strip()[-400:], flush=True)
+            return False
+    print("[loomline] checking everything before the start", flush=True)
+    if cmd_preflight(argparse.Namespace(config=None, _cfg=cfg)) != 0:
+        print("[loomline] some checks failed (above). Starting anyway: the factory works round what it can, "
+              "and each line says how to fix it.", flush=True)
+    return True
+
+
 def cmd_day(args):
     """Supervisor. Starts `run` and starts it again whenever it stops, so no person has to restart it (a
     restart by a person counts as an intervention). Ctrl-C here stops everything."""
     cfg = _cfg(args)
+    if getattr(args, "repo", None) and not prepare_repo(cfg, args.repo):
+        return 1
     if not _ready(cfg, args.problem)[0]:
         if not standby(cfg, until=lambda: _ready(cfg, args.problem), no_report=args.no_report):
             return 0
@@ -344,6 +382,7 @@ def main(argv=None):
     p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")
     p.set_defaults(fn=cmd_standby)
     p = sub.add_parser("day", help="the whole day with nobody at the keyboard: runs the factory, restarts it if it stops")
+    p.add_argument("--repo", help="the app's GitHub URL: cloned and checked first (one command at the reveal)")
     p.add_argument("--problem", help="problem statement file")
     p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")
     p.set_defaults(fn=cmd_day)

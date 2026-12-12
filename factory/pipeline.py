@@ -20,6 +20,7 @@ import traceback
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -51,6 +52,7 @@ class Line:
         self.acceptance_ok = True
         self.shipped_once = False
         self.shipped_any = False
+        self.readme_pending = None
 
     # ------------------------------------------------------------------ helpers
     def stage(self, name: str, now: str):
@@ -148,11 +150,13 @@ class Line:
         write(log_dir / "plan.json", json.dumps(plan, indent=2))
         return plan
 
-    def seal_tests(self, spec: dict, log_dir: Path, sealed_dir: Path) -> list[str]:
+    def seal_tests(self, spec: dict, log_dir: Path, sealed_dir: Path, before_collect=None) -> list[str]:
         self.stage("sealed-tests", "Writing acceptance tests from the spec (builder cannot see them)")
         task = (f"## Specification\n\n{(log_dir / 'spec.md').read_text()}\n\n"
                 "Write the acceptance tests now, in the repo, next to the existing tests and in their style.")
         self.agents.call("test_author", "sealed-tests", task, self.repo.path, log_dir)
+        if before_collect:
+            before_collect()  # wait for the architect too, so nothing it touched slips past the clean-up
         sealed = []
         for f in self.repo.changed_files():
             if f.startswith("factory-logs") or f in ("opencode.json",):
@@ -330,21 +334,15 @@ class Line:
         write(self.run_dir / "snapshot.patch", patch)
 
     def ship(self, job: dict, spec: dict, log_dir: Path, sealed: list[str], sealed_dir: Path, rounds: int,
-             with_tests: bool = True) -> bool:
+             with_tests: bool = True, readme: bool = True) -> bool:
         """Commit and push. Returns True only when the work is on GitHub (or pushing is switched off)."""
         self.stage("ship", "Writing the README and FACTORY.md, committing and pushing to main")
         if with_tests:
             self._unseal(sealed, sealed_dir)  # passing acceptance tests become part of the repo
-        self.snapshot_work()  # the scribe may only change README.md
-        self.agents.call("scribe", "ship",
-                         f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Change summary\n\n"
-                         f"```\n{self.repo.git('diff HEAD --stat')[1][:4000]}\n```\n\n"
-                         "Update README.md now as described in your role.", self.repo.path, log_dir)
-        readme = self.repo.path / "README.md"
-        readme_text = readme.read_text() if readme.is_file() else None
-        self.clean_reviewer_edits()
-        if readme_text is not None:
-            readme.write_text(readme_text)
+        if readme:
+            self.write_readme(spec, log_dir, self.repo.git("diff HEAD --stat")[1])
+        else:
+            self.state.log("README update comes right after done is sent (it does not hold up the finish)")
         write(self.repo.path / "FACTORY.md", self.factory_md())
         write(log_dir / "events.log", (self.run_dir / "events.log").read_text())
         self.name_guard()
@@ -406,8 +404,24 @@ class Line:
             self.state.data["jobs"].append({"id": job_id, "title": job["title"], "status": "working"})
         self.state.set(status="working")
         spec = self.intake(job, log_dir)
-        plan = self.blueprint(job, spec, log_dir)
-        sealed = self.seal_tests(spec, log_dir, sealed_dir)
+        # The architect and the test author both work from the spec only, so they run at the same time
+        # (two agents: the most the event's shared model is meant to take from one team).
+        planned = {}
+
+        def plan_it():
+            try:
+                planned["plan"] = self.blueprint(job, spec, log_dir)
+            except Exception as e:  # noqa: BLE001 - re-raised below, in the job's own thread
+                planned["error"] = e
+        planner = threading.Thread(target=plan_it, daemon=True)
+        planner.start()
+        self.state.log("Architect and test author working at the same time")
+        sealed = self.seal_tests(spec, log_dir, sealed_dir, before_collect=planner.join)
+        planner.join()
+        if "error" in planned:
+            raise planned["error"]
+        plan = planned["plan"]
+        self.stage("build", "Plan and hidden tests ready; building")
         feedback, rounds = "", 0
         max_rounds = int(self.cfg["max_build_rounds"])
         while True:
@@ -437,7 +451,13 @@ class Line:
             why = ("Existing tests, type check and build pass. Some acceptance tests fail, so they are not committed."
                    if not self.acceptance_ok else "All tests pass; the design or review notes are logged.")
             self.state.decide(f"Checks still fail after {rounds} rounds", "Ship what passes and log the gaps", why)
-        shipped = self.ship(job, spec, log_dir, sealed, sealed_dir, rounds, with_tests=self.acceptance_ok)
+        early = (not self.shipped_once and self.cfg.get("done_after_first_ship", True)
+                 and self.cfg.get("readme_after_done", True))
+        stat = self.repo.git("diff HEAD --stat")[1]
+        shipped = self.ship(job, spec, log_dir, sealed, sealed_dir, rounds, with_tests=self.acceptance_ok,
+                            readme=not early)
+        if shipped and early:
+            self.readme_pending = (spec, log_dir, stat)
         self._set_job(status=status if shipped else "not shipped: push failed", rounds=rounds)
         if shipped:
             self.shipped_any = True
@@ -521,6 +541,41 @@ class Line:
         mark = self._problem_mark(problem)
         return bool(mark and mark.exists())
 
+    def write_readme(self, spec: dict, log_dir: Path, change_stat: str):
+        """The scribe updates README.md; any other change it makes is thrown away."""
+        self.snapshot_work()
+        self.agents.call("scribe", "ship",
+                         f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Change summary\n\n"
+                         f"```\n{change_stat[:4000]}\n```\n\n"
+                         "Update README.md now as described in your role.", self.repo.path, log_dir)
+        readme = self.repo.path / "README.md"
+        readme_text = readme.read_text() if readme.is_file() else None
+        self.clean_reviewer_edits()
+        if readme_text is not None:
+            readme.write_text(readme_text)
+
+    def readme_after_done(self):
+        """After the first done: update the README for the job that was shipped without it."""
+        pending, self.readme_pending = self.readme_pending, None
+        if not pending:
+            return
+        spec, log_dir, stat = pending
+        try:
+            self.state.set(stage="ship", now="Done sent. Updating the README for what was shipped")
+            self.write_readme(spec, log_dir, stat)
+            if "README.md" not in self.repo.changed_files():
+                return
+            self.name_guard()
+            if self.repo.secret_scan(self.repo.changed_files()):
+                self.clean_tree()
+                return
+            if self.repo.commit("docs: README for the shipped feature") and self.cfg["git"].get("push", True):
+                code, out = self.repo.push()
+                self.state.log("README pushed" if code == 0 else "README push failed: " + tail(out, 2)[:150])
+        except Exception as e:  # noqa: BLE001 - the README must never stop the factory
+            self.state.log(f"README update skipped: {type(e).__name__}: {e}"[:200])
+            self.clean_tree()
+
     def after_first_ship(self):
         if self.shipped_once or not self.shipped_any or not self.cfg.get("done_after_first_ship", True):
             return
@@ -529,6 +584,7 @@ class Line:
         self.reporter.heartbeat()
         self.state.set(status="done", now="Done. Still watching for new issues.")
         self.reporter.done(f"Shipped: {s['tests']['passed']} tests passing, {s['tests']['failed']} failing")
+        self.readme_after_done()
 
     # ------------------------------------------------------------------ write-ups
     def _spec_md(self, job: dict, spec: dict) -> str:
