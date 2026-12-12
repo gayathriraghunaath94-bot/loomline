@@ -11,7 +11,7 @@ import shlex
 from pathlib import Path
 
 from .state import State
-from .util import ROOT, run, write
+from .util import ROOT, run, scrub, scrub_paths, write
 
 ROLE_DIR = ROOT / "agents"
 
@@ -67,7 +67,7 @@ class AgentRunner:
         model = self.cfg["models"].get(role, self.cfg["models"]["builder"])
         name = f"{self.counter:02d}-{station}-{role}"
         prompt = self.role_prompt(role) + "\n\n---\n\n# Your task now\n\n" + task
-        prompt_file = write(log_dir / f"{name}.prompt.md", prompt)
+        prompt_file = write(log_dir / f"{name}.prompt.md", scrub_paths(prompt, self.cfg["workspace"]))
         if "opencode" in self.cfg["agent_command"]:
             write_harness_config(Path(self.cfg["workspace"]), model, self.cfg["meter_port"],
                                  self.cfg.get("context_window", 131072))
@@ -78,7 +78,7 @@ class AgentRunner:
                             env={"LOOMLINE_METER_KEY": "metered", "LOOMLINE_ROLE": role})
         finally:
             self.state.bump("agents_active", -1)
-        write(log_dir / f"{name}.reply.md", f"exit code: {code}\nmodel: {model}\n\n{out}")
+        write(log_dir / f"{name}.reply.md", scrub(f"exit code: {code}\nmodel: {model}\n\n{out}", self.cfg["workspace"]))
         if code != 0:
             self.state.log(f"{role} agent exited with code {code}")
         return out

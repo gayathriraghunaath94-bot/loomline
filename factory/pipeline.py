@@ -28,7 +28,7 @@ from .desk import Desk
 from .reporter import Reporter
 from .repo import Repo, count_tests, failure_digest
 from .state import State
-from .util import extract_json, run, slug, stamp, tail, write
+from .util import HOME, ROOT, extract_json, run, scrub, slug, stamp, tail, write
 
 
 class Line:
@@ -248,6 +248,7 @@ class Line:
 
     def review(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
         self.stage("review", "A second agent checks the change against the spec and the rules")
+        self.name_guard()
         findings = self.repo.secret_scan(self.repo.changed_files())
         verdict = self.ask_json("reviewer", "review",
                                 f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## House rules\n\n{self.repo.house_rules() or 'none'}"
@@ -279,13 +280,14 @@ class Line:
                          "Update README.md now as described in your role.", self.repo.path, log_dir)
         write(self.repo.path / "FACTORY.md", self.factory_md())
         write(log_dir / "events.log", (self.run_dir / "events.log").read_text())
+        self.name_guard()
         findings = self.repo.secret_scan(self.repo.changed_files())
         if findings:
             self.state.set(status="blocked", now="Secret scan stopped the commit: " + findings[0][:120])
             raise RuntimeError("secret scan: " + "; ".join(findings))
         closes = f"\n\nCloses #{job['issue']}" if job.get("issue") else ""
-        msg = (f"feat: {job['title'][:60]}\n\nBuilt by the Loomline factory in {rounds} round(s).\n"
-               f"Spec, plan, prompts and replies: {log_dir.relative_to(self.repo.path)}/{closes}")
+        msg = scrub(f"feat: {job['title'][:60]}\n\nBuilt by the Loomline factory in {rounds} round(s).\n"
+                    f"Spec, plan, prompts and replies: {log_dir.relative_to(self.repo.path)}/{closes}")
         self.repo.commit(msg)
         if self.cfg["git"].get("push", True):
             code, out = self.repo.push()
@@ -294,6 +296,34 @@ class Line:
         if job.get("issue"):
             gh.comment(self.repo.remote_slug(), job["issue"], "Shipped by the factory. Trail: "
                        f"`{log_dir.relative_to(self.repo.path)}/`")
+
+    def name_guard(self) -> int:
+        """Last check before every commit. No file may hold this machine's folder names (they contain the
+        account name). Files the factory writes about itself (factory-logs/, FACTORY.md) also lose every
+        banned word. The app's own code keeps its words: it may rightly use the organisers' libraries."""
+        here = sorted({str(self.repo.path.absolute()), str(self.repo.path.resolve())}, key=len, reverse=True)
+        exact = [(form, ".") for form in here] + [(str(ROOT), "<factory>"), (HOME, "~")]
+        cleaned = []
+        for f in self.repo.changed_files():
+            path = self.repo.path / f
+            try:
+                if not path.is_file() or path.stat().st_size > 5_000_000:
+                    continue
+                text = path.read_text()
+            except (OSError, UnicodeDecodeError):
+                continue  # screenshots and other binary files
+            if f.startswith("factory-logs/") or f == "FACTORY.md":
+                new = scrub(text, self.repo.path)
+            else:
+                new = text
+                for old, repl in exact:
+                    new = new.replace(old, repl)
+            if new != text:
+                path.write_text(new)
+                cleaned.append(f)
+        if cleaned:
+            self.state.log(f"Name guard cleaned {len(cleaned)} file(s) before the commit")
+        return len(cleaned)
 
     # ------------------------------------------------------------------ one job
     def run_job(self, job: dict):

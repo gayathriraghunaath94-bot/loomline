@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from .util import stamp
+from .util import scrub, stamp
 
 
 class State:
@@ -49,6 +49,8 @@ class State:
                 notify = "stage_change"
             if "status" in fields and fields["status"] != self.data["status"]:
                 notify = notify or "status_change"
+            if isinstance(fields.get("now"), str):
+                fields["now"] = scrub(fields["now"])  # "now" is shown on the public big screen
             self.data.update(fields)
             if "now" in fields:
                 self._feed(fields["now"])
@@ -74,7 +76,8 @@ class State:
 
     def decide(self, question: str, choice: str, why: str, by: str = "factory"):
         with self._lock:
-            self.data["decisions"].append({"at": stamp(), "question": question, "choice": choice, "why": why, "by": by})
+            self.data["decisions"].append({"at": stamp(), "question": scrub(question), "choice": scrub(choice),
+                                           "why": scrub(why), "by": by})
             self._feed(f"Decision: {choice}")
             self._save()
 
@@ -84,6 +87,7 @@ class State:
             self._save()
 
     def _feed(self, line: str):
+        line = scrub(line)
         self.data["feed"].append({"at": stamp(), "text": line[:300]})
         self.data["feed"] = self.data["feed"][-200:]
         with open(self.run_dir / "events.log", "a") as f:

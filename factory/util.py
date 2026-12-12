@@ -9,6 +9,40 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+HOME = str(Path.home())
+_USER_DIR = re.compile(r"/(?:Users|home)/[^/\s'\"`]+")
+_banned = {"mtime": None, "words": []}
+
+
+def banned_words() -> list[str]:
+    """Words that must never be published. Read from the git-ignored .banned-words file."""
+    path = ROOT / ".banned-words"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return []
+    if _banned["mtime"] != mtime:
+        words = [w.strip() for w in path.read_text().splitlines()]
+        _banned.update(mtime=mtime, words=[w for w in words if w and not w.startswith("#")])
+    return _banned["words"]
+
+
+def scrub_paths(text: str, workspace: Path | str | None = None) -> str:
+    """Replace this machine's folder names (they hold the account name) with neutral ones."""
+    if workspace:
+        ws = Path(workspace)
+        for form in sorted({str(ws.absolute()), str(ws.resolve())}, key=len, reverse=True):
+            text = text.replace(form, ".")  # macOS can show one folder under two names (/var, /private/var)
+    text = text.replace(str(ROOT), "<factory>").replace(HOME, "~")
+    return _USER_DIR.sub("~", text)
+
+
+def scrub(text: str, workspace: Path | str | None = None) -> str:
+    """scrub_paths, then remove every banned word (any case). For text the factory writes about itself."""
+    text = scrub_paths(text, workspace)
+    for word in banned_words():
+        text = re.sub(re.escape(word), "[name removed]", text, flags=re.IGNORECASE)
+    return text
 
 
 def load_env(path: Path) -> None:
