@@ -18,6 +18,8 @@ from pathlib import Path
 
 from .util import ROOT, run, write
 
+BROWSER_NAMES = {"chromium": "Chromium (Chrome, Edge)", "firefox": "Firefox", "webkit": "WebKit (Safari)"}
+
 QA_SCRIPT = r"""
 import { createRequire } from 'node:module';
 import { readdirSync, existsSync } from 'node:fs';
@@ -32,18 +34,26 @@ for (const group of ['apps', 'packages']) {
 }
 // Last resort: the factory's own copy (tools/), so screens are checked even when the app has no Playwright.
 if (process.env.LOOMLINE_TOOLS) dirs.push(process.env.LOOMLINE_TOOLS);
-let chromium;
+let pw;
 for (const d of dirs) {
   for (const name of ['playwright', '@playwright/test']) {
-    try { chromium = (await import(pathToFileURL(createRequire(join(d, 'package.json')).resolve(name)).href)).chromium; } catch {}
-    if (chromium) break;
+    try { pw = await import(pathToFileURL(createRequire(join(d, 'package.json')).resolve(name)).href); } catch {}
+    if (pw && (pw.chromium || (pw.default && pw.default.chromium))) break;
+    pw = undefined;
   }
-  if (chromium) break;
+  if (pw) break;
 }
-if (!chromium) { console.log('QA_REPORT []'); console.error('Playwright not found in the app repo'); process.exit(0); }
+if (!pw) { console.log('QA_REPORT []'); console.error('Playwright not found in the app repo'); process.exit(0); }
+// Every engine behind the main browsers: Chromium (Chrome, Edge), Firefox, WebKit (Safari).
+const engines = (process.env.LOOMLINE_BROWSERS || 'chromium,firefox,webkit').split(',').map(e => e.trim()).filter(Boolean);
 const views = [ { name: 'phone', width: 390, height: 844 }, { name: 'desktop', width: 1440, height: 900 } ];
 const report = [];
-const browser = await chromium.launch();
+const skipped = [];
+for (const engine of engines) {
+let browser;
+const kind = pw[engine] || (pw.default && pw.default[engine]);  // ES module or CommonJS export
+try { if (!kind) throw new Error('this Playwright has no ' + engine); browser = await kind.launch(); }
+catch (e) { skipped.push(engine + ': ' + String(e).split('\n')[0].slice(0, 160)); continue; }
 for (const path of (paths.length ? paths : ['/'])) {
   for (const v of views) {
     const page = await browser.newPage({ viewport: { width: v.width, height: v.height } });
@@ -62,13 +72,15 @@ for (const path of (paths.length ? paths : ['/'])) {
         .filter(b => !(b.innerText || '').trim() && !b.getAttribute('aria-label') && !b.getAttribute('title')).length;
       return { overflow, smallTargets, noAlt, unlabeled, title: document.title };
     }).catch(() => ({}));
-    const shot = `${outDir}/${v.name}${path.replace(/[^a-z0-9]+/gi, '_')}.png`;
+    const shot = `${outDir}/${engine}-${v.name}${path.replace(/[^a-z0-9]+/gi, '_')}.png`;
     await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
-    report.push({ path, view: v.name, status, errors, ...checks, screenshot: shot });
+    report.push({ browser: engine, path, view: v.name, status, errors, ...checks, screenshot: shot });
     await page.close();
   }
 }
 await browser.close();
+}
+if (skipped.length) console.error('QA_SKIPPED ' + JSON.stringify(skipped));
 console.log('QA_REPORT ' + JSON.stringify(report));
 """
 
@@ -107,7 +119,7 @@ def run_qa(repo_path: Path, log_dir: Path, start_cmd: str, app_url: str, paths: 
                 report = json.loads(line[len("QA_REPORT "):])
         problems = []
         for r in report:
-            where = f"{r['path']} on {r['view']}"
+            where = f"{r['path']} on {r['view']} in {BROWSER_NAMES.get(r.get('browser'), r.get('browser', 'Chromium'))}"
             if r.get("status", 0) >= 400 or r.get("status") == 0:
                 problems.append(f"{where}: page did not load (status {r.get('status')})")
             if r.get("errors"):
@@ -118,13 +130,22 @@ def run_qa(repo_path: Path, log_dir: Path, start_cmd: str, app_url: str, paths: 
                 problems.append(f"{where}: {r['unlabeled']} button(s) without a label")
             if r.get("noAlt"):
                 problems.append(f"{where}: {r['noAlt']} image(s) without alt text")
+        skipped = [l[len("QA_SKIPPED "):] for l in out.splitlines() if l.startswith("QA_SKIPPED ")]
         if not report and "Playwright not found" in out:
             # A missing browser is a machine problem, not the builder's fault: do not send work back for it.
             return {"ok": True, "report": [], "notes": "",
                     "skipped": "Playwright is not installed in the app, browser check skipped"}
+        missing = "; ".join(skipped)
+        if not report and skipped:
+            # No browser engine installed: a machine problem, not the builder's fault.
+            return {"ok": True, "report": [], "notes": "", "skipped": "No browser engine could start: " + missing[:300]}
         if not report:
             problems.append("design QA script produced no report: " + out[-800:])
-        return {"ok": not problems, "report": report, "notes": "\n".join(problems)}
+        result = {"ok": not problems, "report": report, "notes": "\n".join(problems),
+                  "browsers": sorted({r.get("browser", "chromium") for r in report})}
+        if skipped:
+            result["skipped"] = "Checked without: " + missing[:300]
+        return result
     finally:
         if server:
             try:

@@ -106,7 +106,7 @@ def cmd_preflight(args):
         if code != 0:
             code, _ = run("npx --no-install playwright --version", ROOT / "tools", timeout=60)
         check("Playwright for screenshots (app or tools/)", code == 0,
-              "run: npm install --prefix tools playwright && npx --prefix tools playwright install chromium"
+              "run: npm install --prefix tools playwright && npx --prefix tools playwright install chromium firefox webkit"
               if code else "")
     print(f"\n{sum(results)}/{len(results)} checks passed.\n")
     return 0 if all(results) else 1

@@ -81,7 +81,8 @@ typing it in yourself would be a human intervention.
 ## 4. Seeing the interface it built
 
 - **During the run:** the control screen shows the design check's screenshots of every page the spec names, at
-  phone (390 px) and desktop (1440 px) width. They are also committed in `factory-logs/<job>/screens/`.
+  phone (390 px) and desktop (1440 px) width, in all three browser engines: Chromium (Chrome, Edge),
+  Firefox and WebKit (Safari). A browser that is not installed is skipped and logged, never blamed on the code. They are also committed in `factory-logs/<job>/screens/`.
   This needs Playwright: in the app if it has it, otherwise the factory's own copy in `tools/`
   (preflight says if it is missing and what to run).
 - **After the freeze**, to click through it yourself, use a separate copy so nothing touches the factory's
