@@ -14,6 +14,7 @@ Key ideas (each one is a rule with a checker, not a wish):
 from __future__ import annotations
 
 import base64
+import hashlib
 import shlex
 import traceback
 import json
@@ -127,7 +128,7 @@ class Line:
         for q in questions[:6]:
             options = q.get("options") or []
             default = q.get("recommended") or (options[0] if options else "Use the simplest reading of the spec")
-            if q.get("blocking") and self.desk:
+            if q.get("blocking") and self.desk and self.cfg.get("ask_humans", True):
                 q["answer"] = self.desk.ask(q.get("question", "?"), options, default, q.get("why", ""))
             else:
                 q["answer"] = default
@@ -461,12 +462,26 @@ class Line:
         self.reporter.pipeline()
         self.prepare()
         handled = set()
+        attempts = 0
+
+        def try_problem():
+            nonlocal attempts, problem
+            attempts += 1
+            if self.safe_job(problem):
+                mark = self._problem_mark(problem)
+                if mark:
+                    write(mark, stamp() + "\n")  # a restarted factory will not redo it
+                problem = None
+            elif attempts < 4:
+                self.state.log(f"The problem did not ship (attempt {attempts}); it will be tried again")
+            else:
+                self.state.log("The problem did not ship after 4 attempts; carrying on with new issues")
+                problem = None
+
         if problem:
-            for attempt in (1, 2):
-                if self.safe_job(problem):
-                    break
-                if attempt == 1:
-                    self.state.log("The problem did not ship; trying once more from the start")
+            try_problem()
+            if problem:
+                try_problem()
             self.after_first_ship()
         while watch and self.cfg["watch_issues"]:
             if self.state.snapshot()["status"] != "done":
@@ -481,11 +496,25 @@ class Line:
                 self.safe_job({"title": issue["title"], "body": f"# {issue['title']}\n\n{issue.get('body') or ''}",
                                "issue": issue["number"]})
                 self.after_first_ship()
+            if problem:  # keep trying the main problem between issues
+                try_problem()
+                self.after_first_ship()
             time.sleep(self.cfg["issue_poll_sec"])
         self.after_first_ship()
         if not self.reporter.finished:  # the run is over without a ship: say so honestly, "done" is compulsory
             self.reporter.done("Stopped without shipping. See factory-logs for what happened.")
             self.state.set(status="done", now="Stopped without shipping")
+
+    def _problem_mark(self, problem: dict) -> Path | None:
+        slug_ = self.repo.remote_slug()
+        if not slug_:
+            return None  # only remembered for a real GitHub repo
+        key = hashlib.sha256(f"{slug_}|{problem['title']}".encode()).hexdigest()[:16]
+        return ROOT / "runs" / f".problem-shipped-{key}"
+
+    def problem_shipped(self, problem: dict) -> bool:
+        mark = self._problem_mark(problem)
+        return bool(mark and mark.exists())
 
     def after_first_ship(self):
         if self.shipped_once or not self.shipped_any or not self.cfg.get("done_after_first_ship", True):

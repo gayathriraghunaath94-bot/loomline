@@ -181,5 +181,40 @@ class Helpers(unittest.TestCase):
         self.assertIn("cfg.ts", found[0])
 
 
+class NobodyAtTheKeyboard(unittest.TestCase):
+    def test_supervisor_restarts_a_stopped_factory(self):
+        import factory.__main__ as cli
+        calls, codes = [], [1, -9, 0]
+        old_call, old_sleep = cli.subprocess.call, cli.time.sleep
+        cli.subprocess.call = lambda cmd, cwd=None: calls.append(cmd) or codes.pop(0)
+        cli.time.sleep = lambda s: None
+        try:
+            args = cli.argparse.Namespace(config=None, problem="problem.md", no_report=True)
+            self.assertEqual(cli.cmd_day(args), 0)
+        finally:
+            cli.subprocess.call, cli.time.sleep = old_call, old_sleep
+        self.assertEqual(len(calls), 3)  # crashed, killed, then finished normally: no more restarts
+        self.assertNotIn("--auto-restart", calls[0])
+        self.assertIn("--auto-restart", calls[1])
+        self.assertIn("--no-report", calls[2])
+
+    def test_unclear_points_are_decided_without_asking(self):
+        line = make_line(git_repo())
+        line.cfg["ask_humans"] = False
+        asked = []
+        line.desk.ask = lambda *a, **k: asked.append(a) or "x"
+        line.agents.call = lambda *a, **k: (
+            '{"summary": "s", "acceptance_criteria": ["a"], "open_questions": '
+            '[{"question": "Trim names?", "options": ["yes", "no"], "recommended": "yes", "blocking": true}, '
+            '"Plain string question?"]}')
+        log_dir = Path(tempfile.mkdtemp())
+        spec = line.intake({"title": "t", "body": "b"}, log_dir)
+        self.assertEqual(asked, [])
+        self.assertEqual(spec["open_questions"][0]["answer"], "yes")
+        decided = [d["question"] for d in line.state.snapshot()["decisions"]]
+        self.assertEqual(decided, ["Trim names?", "Plain string question?"])
+        self.assertEqual(line.state.snapshot()["human_interventions"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,79 +1,101 @@
-# Problem day: what to do, minute by minute
+# Problem day: what to do, step by step
 
-The short version of [SETUP-GUIDE.md](SETUP-GUIDE.md) Part E, for the people at the keyboard on the day.
-Every command is typed in a terminal, inside the `loomline` folder (`cd ~/Documents/loomline`).
+For the people at the keyboard on the day. Every command is typed in the Mac's **Terminal** app, inside the
+`loomline` folder: open Terminal and type `cd ~/Documents/loomline` first. No Claude or ChatGPT is used:
+the factory's agents run on the organisers' own OpenAI-compatible model (`qwen3-coder-next`), with the token
+they emailed each team.
 
-**The one rule that matters most:** after the reveal, no person edits, commits or pushes code in the app.
-You may only **watch**, **restart** the factory and **answer its questions**. A person's commit disqualifies the team.
+**The goal is zero human intervention.** After the reveal nobody edits, commits or pushes code (a person's commit
+disqualifies the team), and ideally nobody touches the factory at all. It is built for that:
+
+| Something that would normally need a person | What the factory does instead |
+|---|---|
+| The spec is unclear | It decides the most sensible reading itself, and writes the question, its choice and why into `FACTORY.md` (no waiting, no intervention counted) |
+| Its own code fails a check | It sends the work back to the builder with the failure (up to 4 rounds) |
+| The model server is busy (502/503) | It waits 10 to 45 s and retries |
+| The factory program itself stops | `day` starts it again by itself within 2 minutes. It remembers what already shipped and that "done" was sent |
+| A new story or use case arrives | It arrives as a GitHub issue. The factory checks GitHub every 2 minutes and builds it |
+| One job hits an error | It logs it, cleans up and carries on with the next |
 
 ---
 
-## 1. Before the reveal (do now, takes 5 minutes)
+## 1. Before the reveal (5 minutes)
 
 | Step | Do this | You should see |
 |---|---|---|
-| 1 | Open Docker Desktop and wait until it says it is running | The whale icon is still |
-| 2 | Check the tokens are saved: `python3 -m factory preflight` | Model, OpenCode, `.env` lines all `PASS` |
-| 3 | Check the big screen: `python3 -m factory report-test` | `HTTP 202` and your team name |
-| 4 | Stop any practice run (Ctrl-C in its tab) and remove the practice app: `rm -rf workspace/app` | Nothing printed |
-| 5 | Open `.banned-words` and add the client's name if you know it | One word per line |
+| 1 | Open Docker Desktop and wait until it is running | The whale icon is still |
+| 2 | `python3 -m factory preflight` | Model, OpenCode, `.env` lines all `PASS` |
+| 3 | `python3 -m factory report-test` | `HTTP 202` and your team name. It never sends "done" |
+| 4 | Stop any practice run (Ctrl-C in its tab), then `rm -rf workspace/app` | Nothing printed |
+| 5 | Add the client's name to `.banned-words` if you know it | One word per line |
 
-`report-test` sends only the station list and one status. It never sends "done", so it cannot mark you finished.
-The big screen may show your team as STALLED a few minutes later: that is normal until the real run starts.
+The big screen may show your team as STALLED a few minutes after step 3. Normal until the real run starts.
 
-## 2. At the reveal (aim: factory running within 10 minutes)
+## 2. At the reveal (aim: running within 10 minutes)
 
-You will get a **problem statement** and a **private GitHub repo** for the app.
+You get a **problem statement** and a **private GitHub repo** for the app.
 
-1. **Save the problem statement** in a file *outside* the app, with its title as the first line:
-   ```bash
-   open -e ~/problem.md
-   ```
-   Paste the whole statement, put `# <the title>` on the first line, save, close.
-2. **Give the factory's GitHub token access to the new repo.** Open github.com/settings/personal-access-tokens,
-   click the token, **Edit**, under *Only select repositories* add the new repo, keep **Contents** and **Issues**
-   on *Read and write*, **Update**. If the repo is in the organisers' account and does not show in the list,
-   make a new token with their account as *Resource owner* (or ask them to give your GitHub account write
-   access), then save it: `python3 scripts/set_secret.py GITHUB_TOKEN`.
-3. **Clone it:** `python3 -m factory clone <the repo URL>`
-4. **Check:** `python3 -m factory preflight` → every line `PASS`. If one fails, the line says what to run.
-5. **Start:** `python3 -m factory run --problem ~/problem.md`
-6. **Open the control screen** it prints (http://127.0.0.1:8800) on a second screen. Leave the terminal open.
+1. **Save the problem statement** outside the app: `open -e ~/problem.md`, paste it all, make the first line
+   `# <the title>`, save, close. (If the problem is given as GitHub issue #1 instead, skip this step and
+   leave `--problem` out in step 5: the factory picks issues up by itself.)
+2. **Give the factory's GitHub token access to the repo.** github.com → Settings → Developer settings →
+   Fine-grained tokens → the token → **Edit** → add the repo under *Only select repositories*, keep **Contents**
+   and **Issues** on *Read and write* → **Update**. If the repo is in the organisers' account and is not in the
+   list, ask them to give your GitHub account write access, or make a new token with their account as
+   *Resource owner* and save it with `python3 scripts/set_secret.py GITHUB_TOKEN`.
+3. `python3 -m factory clone <the repo URL>`
+4. `python3 -m factory preflight` → every line `PASS`. If one fails, the line says what to run.
+5. **Start it for the whole day:** `python3 -m factory day --problem ~/problem.md`
+6. Open **http://127.0.0.1:8800** (the control screen) on a second screen. Do not close the Terminal window.
 
-From step 5 on, hands off the code.
+From step 5 on: hands off.
 
-## 3. While it runs
+## 3. While it runs (watch only)
 
-| You see | What it means | What you do |
-|---|---|---|
-| Stations light up one by one | Normal. Each agent call takes minutes: the shared model is slow | Watch |
-| **Questions for you** has a card | The factory found something unclear in the spec | Click an answer within 10 minutes, or it takes the default it shows. Each answer counts as a human intervention, so only answer when the default is wrong |
-| "Round 2: fixing what the checks found" | Its own checks failed and it sent the work back. Normal | Watch |
-| "Model server busy (503), retrying" | The organisers' GPUs are busy | Nothing. It waits and retries by itself |
-| "Shipped …" then status **done** | The feature is on `main`. The big screen shows done | Nothing. It keeps watching GitHub issues |
-| A new GitHub issue appears | A new user story (15 points) | Nothing. It picks it up within 2 minutes of finishing the job in hand (one job at a time, as the organisers asked) |
-| "Job failed: …" | One job hit an error. The factory carries on | Tell an organiser if it repeats; see `runs/<latest>/errors.log` |
-| The terminal shows a Python error and the prompt is back | The factory itself stopped | Restart (below) |
+| You see on the control screen | What it means |
+|---|---|
+| Stations light up: intake → blueprint → sealed-tests → build → verify → design-qa → review → ship | Normal. Each agent call takes minutes; the shared model is slow |
+| Decisions and why | Where the spec was unclear and what it chose. This earns the "judgement" points |
+| Round 2, 3…: fixing what the checks found | Its own checks caught a mistake. Normal |
+| Screens (phone and desktop screenshots) | What the built interface looks like, taken by the design check |
+| Shipped, status **done** | The feature is on `main`; the big screen shows done |
+| A new job with a GitHub issue number | A new scenario arrived and is being built. It ships with "Closes #N" and a comment on the issue |
+| Job failed | One job hit an error; it carries on. Details in `runs/<latest>/errors.log` |
 
-**Restarting** (allowed, counted as one intervention):
-- It stopped **before** anything shipped: `python3 -m factory run --problem ~/problem.md --restart`
-- It stopped **after** the first ship: `python3 -m factory run --restart` (no `--problem`: it only watches issues).
-  It remembers that "done" was already sent and will not undo it.
-- Docker stopped: restart Docker Desktop, then `python3 -m factory note "Restarted Docker"`.
+**In-between scenarios / use cases.** The rules say they arrive as **GitHub issues** on the app repo during the
+run. Nothing to do: the factory reads open issues every 2 minutes, builds them one at a time (the organisers
+asked teams not to run many agents at once), tests them against the existing tests, and ships each one.
+If an organiser announces a scenario some other way (on a slide, out loud), ask them to post it as an issue:
+typing it in yourself would be a human intervention.
 
-**Never:** edit files in `workspace/app`, run `git` there, merge or push anything, or close the terminal that runs the factory.
+**Only if something is really stuck** (each is one intervention, so avoid them):
+- The Terminal shows "stopped 20 times in a row": tell an organiser.
+- Docker Desktop quit: open it again, then `python3 -m factory note "Restarted Docker"`.
 
-## 4. At the freeze
+**Never:** edit anything in `workspace/app`, run `git` there, merge or push, or close the Terminal running `day`.
+
+## 4. Seeing the interface it built
+
+- **During the run:** the control screen shows the design check's screenshots of every page the spec names, at
+  phone (390 px) and desktop (1440 px) width. They are also committed in `factory-logs/<job>/screens/`.
+  This needs Playwright: in the app if it has it, otherwise the factory's own copy in `tools/`
+  (preflight says if it is missing and what to run).
+- **After the freeze**, to click through it yourself, use a separate copy so nothing touches the factory's
+  folder: `git clone <the repo URL> ~/app-preview && cd ~/app-preview`, then follow the README's "run it
+  locally" steps (the factory keeps the README up to date). Usually: `pnpm install`, start the database with
+  Docker, `pnpm dev`, and open the address it prints.
+
+## 5. At the freeze
 
 Nothing to do. The last commit on `main` counts. The factory already pushed the feature, its tests, the README,
-`FACTORY.md` and `factory-logs/` (every prompt, reply, check output and decision, cleaned of machine paths and
-banned names).
+`FACTORY.md` and `factory-logs/` (every prompt, reply, check output, screenshot and decision, cleaned of machine
+paths and banned names).
 
-## 5. If something is badly wrong
+## 6. If something is badly wrong
 
 | Problem | Fix |
 |---|---|
-| `401` from the model | The LLM token was mistyped or replaced. `python3 scripts/set_secret.py LLM_API_KEY`, then restart |
+| `401` from the model | The LLM token was mistyped or replaced: `python3 scripts/set_secret.py LLM_API_KEY` |
 | `403 error code 1010` from the big screen | An old version of the factory. Pull the latest Loomline |
-| Push fails ("Write access to repository not granted") | The GitHub token cannot see this repo. Redo step 2 of the reveal, then restart |
-| The model is down for a long time | Ask an organiser. As a last resort, copy `OPENROUTER_BASE_URL` / `OPENROUTER_API_KEY` from `.env` into `LLM_BASE_URL` / `LLM_API_KEY` (free tier: about one job a day) |
+| Push fails ("Write access to repository not granted") | The GitHub token cannot see the repo. Redo step 2 of the reveal |
+| The model is down for a long time | Ask an organiser. Last resort: copy `OPENROUTER_BASE_URL` / `OPENROUTER_API_KEY` from `.env` into `LLM_BASE_URL` / `LLM_API_KEY` (free tier: about one job a day) |

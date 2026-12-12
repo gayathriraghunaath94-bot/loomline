@@ -8,6 +8,7 @@ images without alt text and unlabeled buttons. This is the "Looks right" check.
 from __future__ import annotations
 
 import json
+import shlex
 import os
 import signal
 import subprocess
@@ -15,7 +16,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .util import run, write
+from .util import ROOT, run, write
 
 QA_SCRIPT = r"""
 import { createRequire } from 'node:module';
@@ -29,6 +30,8 @@ for (const group of ['apps', 'packages']) {
   const g = join(repoRoot, group);
   if (existsSync(g)) for (const d of readdirSync(g)) dirs.push(join(g, d));
 }
+// Last resort: the factory's own copy (tools/), so screens are checked even when the app has no Playwright.
+if (process.env.LOOMLINE_TOOLS) dirs.push(process.env.LOOMLINE_TOOLS);
 let chromium;
 for (const d of dirs) {
   for (const name of ['playwright', '@playwright/test']) {
@@ -94,9 +97,10 @@ def run_qa(repo_path: Path, log_dir: Path, start_cmd: str, app_url: str, paths: 
         shots = log_dir / "screens"
         shots.mkdir(parents=True, exist_ok=True)
         script = write(log_dir / "design-qa.mjs", QA_SCRIPT)
-        args = " ".join(json.dumps(p) for p in paths)
-        code, out = run(f"node {json.dumps(str(script))} {json.dumps(str(repo_path))} {json.dumps(app_url)} {json.dumps(str(shots))} {args}",
-                        repo_path, timeout=300)
+        args = " ".join(shlex.quote(p) for p in paths)
+        code, out = run(f"node {shlex.quote(str(script))} {shlex.quote(str(repo_path))} {shlex.quote(app_url)} "
+                        f"{shlex.quote(str(shots))} {args}", repo_path, timeout=300,
+                        env={"LOOMLINE_TOOLS": str(ROOT / "tools")})
         report = []
         for line in out.splitlines():
             if line.startswith("QA_REPORT "):

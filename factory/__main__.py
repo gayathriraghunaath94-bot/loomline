@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+import subprocess
 import threading
 import time
 import urllib.request
@@ -100,7 +101,11 @@ def cmd_preflight(args):
         code, out = run("git push --dry-run origin HEAD:main", ws, timeout=60)
         check("factory can push to main", code == 0, out.strip().splitlines()[-1][:100] if code and out.strip() else "")
         code, _ = run("npx --no-install playwright --version", ws, timeout=60)
-        check("Playwright available in the app", code == 0, "run: npx playwright install chromium" if code else "")
+        if code != 0:
+            code, _ = run("npx --no-install playwright --version", ROOT / "tools", timeout=60)
+        check("Playwright for screenshots (app or tools/)", code == 0,
+              "run: npm install --prefix tools playwright && npx --prefix tools playwright install chromium"
+              if code else "")
     print(f"\n{sum(results)}/{len(results)} checks passed.\n")
     return 0 if all(results) else 1
 
@@ -147,7 +152,12 @@ def cmd_run(args):
         body = p.read_text()
         title = next((l.lstrip("# ").strip() for l in body.splitlines() if l.strip()), "Problem")
         problem = {"title": title[:100], "body": body}
+    if getattr(args, "auto_restart", False):
+        state.log("Restarted automatically after a stop (no person involved)")
     line = Line(cfg, state, reporter, run_dir)
+    if problem and line.problem_shipped(problem):
+        state.log(f"'{problem['title']}' already shipped before the restart; watching for new issues")
+        problem = None
     try:
         line.run(problem, watch=not args.no_watch)
     except KeyboardInterrupt:
@@ -225,6 +235,40 @@ def cmd_report_test(args):
     return 0
 
 
+def cmd_day(args):
+    """Supervisor. Starts `run` and starts it again whenever it stops, so no person has to restart it (a
+    restart by a person counts as an intervention). Ctrl-C here stops everything."""
+    restarts = 0
+    while True:
+        cmd = [sys.executable, "-m", "factory"] + (["--config", args.config] if args.config else []) + ["run"]
+        if args.problem:
+            cmd += ["--problem", str(Path(args.problem).expanduser().resolve())]
+        if args.no_report:
+            cmd.append("--no-report")
+        if restarts:
+            cmd.append("--auto-restart")
+        started = time.time()
+        try:
+            code = subprocess.call(cmd, cwd=str(ROOT))
+        except KeyboardInterrupt:
+            print("Stopped by a person.")
+            return 0
+        if code == 0:
+            return 0  # it finished normally (or a person stopped it): nothing to restart
+        if time.time() - started > 600:
+            restarts = 0  # it ran a good while: a fresh problem, not a crash loop
+        restarts += 1
+        if restarts > 20:
+            print("The factory stopped 20 times in a row. Ask an organiser for help.")
+            return 1
+        wait = min(15 * restarts, 120)
+        print(f"[loomline] the factory stopped (exit {code}); starting it again in {wait} s. Ctrl-C to stop.")
+        try:
+            time.sleep(wait)
+        except KeyboardInterrupt:
+            return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m factory", description="Loomline software factory")
     ap.add_argument("--config", help="config file (default config/factory.json)")
@@ -236,6 +280,11 @@ def main(argv=None):
     p.add_argument("--no-watch", action="store_true", help="stop after the problem instead of watching issues")
     p.add_argument("--restart", action="store_true", help="say this run is a restart by a person (counted)")
     p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")
+    p.add_argument("--auto-restart", action="store_true", help=argparse.SUPPRESS)
+    p = sub.add_parser("day", help="the whole day with nobody at the keyboard: runs the factory, restarts it if it stops")
+    p.add_argument("--problem", help="problem statement file")
+    p.add_argument("--no-report", action="store_true", help="practice: send nothing to the big screen")
+    p.set_defaults(fn=cmd_day)
     p.set_defaults(fn=cmd_run)
     p = sub.add_parser("answer"); p.add_argument("qid"); p.add_argument("text"); p.set_defaults(fn=cmd_answer)
     p = sub.add_parser("note"); p.add_argument("text"); p.set_defaults(fn=cmd_note)

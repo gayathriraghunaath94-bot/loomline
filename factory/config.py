@@ -42,6 +42,8 @@ DEFAULTS = {
     },
     "app_url": "http://localhost:5173",
     "max_build_rounds": 4,
+    # false: the factory decides unclear points itself and logs why (zero human intervention).
+    "ask_humans": False,
     "question_timeout_sec": 600,
     "git": {
         "name": "loomline-bot",

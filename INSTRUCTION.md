@@ -33,6 +33,14 @@ meter, a real prompt through OpenCode, that the factory can push to `main`, and 
 
 ## 4. Start a job
 
+On the day, use the supervisor, which restarts the factory by itself if it ever stops (no person needed):
+
+```bash
+python3 -m factory day --problem PROBLEM.md
+```
+
+For a single run:
+
 ```bash
 python3 -m factory run --problem PROBLEM.md
 ```

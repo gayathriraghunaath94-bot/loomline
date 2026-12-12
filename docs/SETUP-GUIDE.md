@@ -315,7 +315,7 @@ The step-by-step version for the people at the keyboard is [DAY-RUNBOOK.md](DAY-
 2. `rm -rf workspace/app`, then `python3 -m factory clone <the private repo URL>`
 3. `python3 -m factory preflight` → every line PASS.
 4. Copy the problem statement into a file outside the app repo, e.g. `~/problem.md`, and
-   `python3 -m factory run --problem ~/problem.md`
+   `python3 -m factory day --problem ~/problem.md` (runs all day and restarts itself if it stops)
 
 **During the run**
 * Keep the control screen open on a second screen. Answer questions there.
