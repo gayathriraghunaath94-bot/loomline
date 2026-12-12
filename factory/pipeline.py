@@ -14,6 +14,8 @@ Key ideas (each one is a rule with a checker, not a wish):
 from __future__ import annotations
 
 import base64
+import shlex
+import traceback
 import json
 import os
 import re
@@ -42,7 +44,12 @@ class Line:
         self.desk = Desk(state, run_dir, cfg["question_timeout_sec"], notify=reporter.intervention)
         self.commands = {}
         self.baseline = (0, 0)
+        self.job_log_dir = None
+        self.snapshot_head = None
+        self.safe = True
+        self.acceptance_ok = True
         self.shipped_once = False
+        self.shipped_any = False
 
     # ------------------------------------------------------------------ helpers
     def stage(self, name: str, now: str):
@@ -54,9 +61,12 @@ class Line:
             return True, f"(no {key} command)"
         self.state.log(f"Gate: {key} -> {cmd}")
         code, out = run(cmd, self.repo.path, timeout=timeout, env={"CI": "1", "NO_COLOR": "1", "FORCE_COLOR": "0"})
-        gates = self.state.run_dir / "gates"
-        gates.mkdir(exist_ok=True)
-        write(gates / f"{stamp().replace(':', '')[-6:]}-{key}.log", f"$ {cmd}\nexit {code}\n\n{out}")
+        name = f"{stamp().replace(':', '')[-6:]}-{key}.log"
+        record = f"$ {cmd}\nexit {code}\n\n{out[-200_000:]}"
+        write(self.state.run_dir / "gates" / name, record)
+        if self.job_log_dir:  # committed with the job (cleaned of names at ship)
+            write(self.job_log_dir / "checks" / name, record)
+        self.state.log(f"Gate: {key} " + ("passed" if code == 0 else f"FAILED (exit {code})"))
         return code == 0, out
 
     def ask_json(self, role: str, station: str, task: str, log_dir: Path) -> dict | None:
@@ -79,7 +89,10 @@ class Line:
         """Once per run: install, reset the database, measure the tests that already exist."""
         self.stage("intake", "Installing the app and measuring the existing tests")
         exclude_local_files(self.repo.path)
-        self.repo.git(f"pull -q --rebase origin {self.cfg['git']['branch']}")
+        code, out = self.repo.git(f"pull -q --rebase origin {self.cfg['git']['branch']}")
+        if code != 0:
+            self.repo.git("rebase --abort")
+            self.state.log("Could not update from GitHub, working on the local copy: " + tail(out, 2)[:150])
         self.commands = self.repo.detect_commands(self.cfg["commands"])
         self.state.log("Gate commands: " + json.dumps(self.commands))
         ok, out = self.gate("install", timeout=1800)
@@ -109,7 +122,9 @@ class Line:
         )
         spec = self.ask_json("analyst", "intake", task, log_dir) or {
             "summary": job["title"], "acceptance_criteria": [job["body"][:2000]], "open_questions": []}
-        for q in (spec.get("open_questions") or [])[:6]:
+        questions = [q if isinstance(q, dict) else {"question": str(q)} for q in (spec.get("open_questions") or [])]
+        spec["open_questions"] = questions
+        for q in questions[:6]:
             options = q.get("options") or []
             default = q.get("recommended") or (options[0] if options else "Use the simplest reading of the spec")
             if q.get("blocking") and self.desk:
@@ -146,7 +161,7 @@ class Line:
             if not src.is_file() or not (".test." in name or ".spec." in name or "/e2e/" in f"/{f}"):
                 continue
             target = f
-            if self.repo.git(f"ls-files --error-unmatch {json.dumps(f)}")[0] == 0:
+            if self.repo.git(f"ls-files --error-unmatch -- {shlex.quote(f)}")[0] == 0:
                 # The test author edited one of the app's own test files. Never seal over it: keep the
                 # edited copy as a new acceptance file beside it, and the original file stays untouched.
                 stem, _, ext = name.partition(".test.") if ".test." in name else name.partition(".spec.")
@@ -167,9 +182,9 @@ class Line:
 
     def _reseal(self, sealed: list[str]):
         for f in sealed:
-            code, _ = self.repo.git(f"ls-files --error-unmatch {json.dumps(f)}")
+            code, _ = self.repo.git(f"ls-files --error-unmatch -- {shlex.quote(f)}")
             if code == 0:
-                self.repo.git(f"checkout -- {json.dumps(f)}")  # sealed files are new now; kept as a safety net
+                self.repo.git(f"checkout -- {shlex.quote(f)}")  # sealed files are new now; kept as a safety net
             else:
                 (self.repo.path / f).unlink(missing_ok=True)
 
@@ -192,26 +207,35 @@ class Line:
 
     def verify(self, sealed: list[str], sealed_dir: Path) -> tuple[bool, str]:
         self.stage("verify", "Type check, existing tests, build, then the sealed acceptance tests")
-        problems = []
+        problems, notes = [], []
+        restored = self.protect_existing_tests(sealed)
+        if restored:
+            notes.append("### Existing test files were put back\nYou changed or deleted " + ", ".join(restored) +
+                         ". Existing tests must never change: change the app code so they pass.")
+        self.safe = True
         ok, out = self.gate("typecheck")
         if not ok:
+            self.safe = False
             problems.append("### Type check failed\n" + failure_digest(out))
         self.gate("db_reset")
         ok, out = self.gate("test")
         if not ok:
+            self.safe = False
             problems.append("### Existing or your own tests fail (this would break the app)\n" + failure_digest(out))
         ok, out = self.gate("build")
         if not ok:
+            self.safe = False
             problems.append("### Build failed\n" + failure_digest(out))
         # acceptance: unseal, run, reseal. The builder only gets the failure messages.
         self._unseal(sealed, sealed_dir)
         try:
             self.gate("db_reset")
-            _, out = self.gate("test")
+            ok, out = self.gate("test")
             passed, failed = count_tests(out)
             self.state.set(tests={"passed": passed, "failed": failed},
                            now=f"Tests with acceptance suite: {passed} passed, {failed} failed")
-            if failed:
+            self.acceptance_ok = ok and not failed
+            if not self.acceptance_ok:
                 problems.append("### Sealed acceptance tests fail (you cannot see these tests; "
                                 "make the feature match the spec)\n" + failure_digest(out))
             if self.commands.get("e2e"):
@@ -220,7 +244,21 @@ class Line:
                     problems.append("### Browser tests fail\n" + failure_digest(out))
         finally:
             self._reseal(sealed)
-        return not problems, "\n\n".join(problems)
+        return not problems, "\n\n".join(notes + problems)
+
+    def protect_existing_tests(self, sealed: list[str]) -> list[str]:
+        """An existing test must never change or disappear (it costs points). Put back any the builder touched."""
+        _, out = self.repo.git("diff HEAD --name-status --no-renames")
+        restored = []
+        for line in out.splitlines():
+            status, _, f = line.partition("\t")
+            if status[:1] in ("M", "D") and f not in sealed and \
+                    re.search(r"\.(test|spec)\.|/e2e/|/__tests__/", f"/{f}"):
+                self.repo.git(f"checkout HEAD -- {shlex.quote(f)}")
+                restored.append(f)
+        if restored:
+            self.state.log("Put back existing test file(s) the builder changed: " + ", ".join(restored)[:200])
+        return restored
 
     def design_check(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
         changed = self.repo.changed_files()
@@ -248,36 +286,59 @@ class Line:
 
     def review(self, spec: dict, log_dir: Path) -> tuple[bool, str]:
         self.stage("review", "A second agent checks the change against the spec and the rules")
-        self.name_guard()
         findings = self.repo.secret_scan(self.repo.changed_files())
         verdict = self.ask_json("reviewer", "review",
                                 f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## House rules\n\n{self.repo.house_rules() or 'none'}"
-                                f"\n\n## The change\n\n```diff\n{self.repo.diff()}\n```", log_dir) or {"approve": True, "issues": []}
+                                f"\n\n## The change\n\n```diff\n{self.repo.diff()}\n```", log_dir)
+        if verdict is None:
+            self.state.log("Review: the reviewer gave no verdict, going ahead on the passing checks")
+            verdict = {"approve": True, "issues": []}
         self.clean_reviewer_edits()
-        issues = [f"Secret scan: {f}" for f in findings] + list(verdict.get("issues") or [])
-        approve = bool(verdict.get("approve")) and not findings
+        issues = [f"Secret scan: {f}" for f in findings] + [str(i) for i in (verdict.get("issues") or [])]
+        approve = verdict.get("approve") in (True, "true", "True", "yes") and not findings
+        self.state.log("Review: approved" if approve else
+                       f"Review: {len(issues)} issue(s), sent back. First: {issues[0][:150] if issues else 'not approved'}")
         return approve, "\n".join(f"- {i}" for i in issues)
 
     def clean_reviewer_edits(self):
         """Checkers are read-only. Snapshot the builder's work, drop anything else."""
         snap = self.run_dir / "snapshot.patch"
         # the snapshot is taken before the checker runs; see snapshot_work()
-        if snap.exists():
-            self.clean_tree()
-            self.repo.git(f"apply --whitespace=nowarn {json.dumps(str(snap))}")
+        if not snap.exists():
+            return
+        self.repo.git("reset -q")
+        if self.snapshot_head and self.repo.head() != self.snapshot_head:
+            self.state.log("A checker made a commit; it was dropped")
+            self.repo.git(f"reset -q {self.snapshot_head}")  # moves HEAD back, leaves files for clean_tree
+        self.clean_tree()
+        if snap.stat().st_size:
+            code, out = self.repo.git(f"apply --whitespace=nowarn {shlex.quote(str(snap))}")
+            if code != 0:
+                self.state.log("Could not restore the builder's work after a check: " + tail(out, 2)[:150])
+                raise RuntimeError("snapshot did not apply: " + tail(out, 10))
 
     def snapshot_work(self):
+        self.snapshot_head = self.repo.head()
         self.repo.git("add -N .")
         _, patch = self.repo.git("diff HEAD --binary -- . ':(exclude)factory-logs'")
         write(self.run_dir / "snapshot.patch", patch)
 
-    def ship(self, job: dict, spec: dict, log_dir: Path, sealed: list[str], sealed_dir: Path, rounds: int):
+    def ship(self, job: dict, spec: dict, log_dir: Path, sealed: list[str], sealed_dir: Path, rounds: int,
+             with_tests: bool = True) -> bool:
+        """Commit and push. Returns True only when the work is on GitHub (or pushing is switched off)."""
         self.stage("ship", "Writing the README and FACTORY.md, committing and pushing to main")
-        self._unseal(sealed, sealed_dir)  # the acceptance tests become part of the repo
+        if with_tests:
+            self._unseal(sealed, sealed_dir)  # passing acceptance tests become part of the repo
+        self.snapshot_work()  # the scribe may only change README.md
         self.agents.call("scribe", "ship",
                          f"## Spec\n\n{(log_dir / 'spec.md').read_text()}\n\n## Change summary\n\n"
                          f"```\n{self.repo.git('diff HEAD --stat')[1][:4000]}\n```\n\n"
                          "Update README.md now as described in your role.", self.repo.path, log_dir)
+        readme = self.repo.path / "README.md"
+        readme_text = readme.read_text() if readme.is_file() else None
+        self.clean_reviewer_edits()
+        if readme_text is not None:
+            readme.write_text(readme_text)
         write(self.repo.path / "FACTORY.md", self.factory_md())
         write(log_dir / "events.log", (self.run_dir / "events.log").read_text())
         self.name_guard()
@@ -288,14 +349,18 @@ class Line:
         closes = f"\n\nCloses #{job['issue']}" if job.get("issue") else ""
         msg = scrub(f"feat: {job['title'][:60]}\n\nBuilt by the Loomline factory in {rounds} round(s).\n"
                     f"Spec, plan, prompts and replies: {log_dir.relative_to(self.repo.path)}/{closes}")
-        self.repo.commit(msg)
+        if not self.repo.commit(msg):
+            self.state.log("Commit failed; nothing shipped")
+            return False
         if self.cfg["git"].get("push", True):
             code, out = self.repo.push()
             if code != 0:
-                self.state.log("Push failed: " + tail(out, 5))
+                self.state.log("Push failed, will retry with the next job: " + tail(out, 3)[:200])
+                return False
         if job.get("issue"):
             gh.comment(self.repo.remote_slug(), job["issue"], "Shipped by the factory. Trail: "
                        f"`{log_dir.relative_to(self.repo.path)}/`")
+        return True
 
     def name_guard(self) -> int:
         """Last check before every commit. No file may hold this machine's folder names (they contain the
@@ -329,6 +394,7 @@ class Line:
     def run_job(self, job: dict):
         job_id = f"{time.strftime('%H%M')}-{slug(job['title'])}"
         log_dir = self.repo.path / "factory-logs" / job_id
+        self.job_log_dir = log_dir
         sealed_dir = self.run_dir / "sealed" / job_id
         with self.state._lock:
             self.state.data["jobs"].append({"id": job_id, "title": job["title"], "status": "working"})
@@ -351,16 +417,44 @@ class Line:
             if ok:
                 break
             if rounds >= max_rounds:
-                self.state.decide(f"Checks still fail after {rounds} rounds", "Ship what passes and log the gaps",
-                                  "Time matters and a working partial feature scores more than none. "
-                                  "Remaining issues are listed in FACTORY.md.")
                 break
             self.state.log(f"Round {rounds} sent back to build")
-        self.ship(job, spec, log_dir, sealed, sealed_dir, rounds)
+        status = "shipped"
+        if not ok and not self.safe:
+            self.state.decide(f"Checks still fail after {rounds} rounds", "Do not ship",
+                              "Type check, build or existing tests fail. Shipping would break the app.")
+            self.clean_tree()
+            self._set_job(status="not shipped: checks fail", rounds=rounds)
+            return False
+        if not ok:
+            status = "shipped-with-gaps"
+            why = ("Existing tests, type check and build pass. Some acceptance tests fail, so they are not committed."
+                   if not self.acceptance_ok else "All tests pass; the design or review notes are logged.")
+            self.state.decide(f"Checks still fail after {rounds} rounds", "Ship what passes and log the gaps", why)
+        shipped = self.ship(job, spec, log_dir, sealed, sealed_dir, rounds, with_tests=self.acceptance_ok)
+        self._set_job(status=status if shipped else "not shipped: push failed", rounds=rounds)
+        if shipped:
+            self.shipped_any = True
+            self.state.log(f"Shipped {job_id} after {rounds} round(s)")
+        return shipped
+
+    def _set_job(self, **fields):
         with self.state._lock:
-            self.state.data["jobs"][-1]["status"] = "shipped" if ok else "shipped-with-gaps"
-            self.state.data["jobs"][-1]["rounds"] = rounds
-        self.state.log(f"Shipped {job_id} after {rounds} round(s)")
+            if self.state.data["jobs"]:
+                self.state.data["jobs"][-1].update(fields)
+
+    def safe_job(self, job: dict) -> bool:
+        """One job. An error is logged and the factory carries on with the next one."""
+        try:
+            return self.run_job(job)
+        except Exception as e:  # noqa: BLE001 - an unattended run must keep going
+            self.state.log(f"Job failed: {type(e).__name__}: {e}"[:300])
+            with open(self.run_dir / "errors.log", "a") as f:
+                f.write(f"--- {stamp()} {job.get('title', '')}\n{traceback.format_exc()}\n")
+            self._set_job(status="failed")
+            self.repo.git("rebase --abort")
+            self.clean_tree()
+            return False
 
     # ------------------------------------------------------------------ the whole run
     def run(self, problem: dict | None, watch: bool):
@@ -368,30 +462,39 @@ class Line:
         self.prepare()
         handled = set()
         if problem:
-            self.run_job(problem)
+            for attempt in (1, 2):
+                if self.safe_job(problem):
+                    break
+                if attempt == 1:
+                    self.state.log("The problem did not ship; trying once more from the start")
             self.after_first_ship()
-        while True:
-            if not (watch and self.cfg["watch_issues"]):
-                break
+        while watch and self.cfg["watch_issues"]:
             if self.state.snapshot()["status"] != "done":
                 self.stage("watch", "Watching GitHub for new issues")
-            new = [i for i in gh.open_issues(self.repo.remote_slug()) if i["number"] not in handled]
+            try:
+                new = [i for i in gh.open_issues(self.repo.remote_slug()) if i["number"] not in handled]
+            except Exception as e:  # noqa: BLE001
+                self.state.log(f"Could not read GitHub issues: {e}"[:200])
+                new = []
             for issue in new:
                 handled.add(issue["number"])
-                self.run_job({"title": issue["title"], "body": f"# {issue['title']}\n\n{issue['body']}",
-                              "issue": issue["number"]})
+                self.safe_job({"title": issue["title"], "body": f"# {issue['title']}\n\n{issue.get('body') or ''}",
+                               "issue": issue["number"]})
                 self.after_first_ship()
             time.sleep(self.cfg["issue_poll_sec"])
         self.after_first_ship()
+        if not self.reporter.finished:  # the run is over without a ship: say so honestly, "done" is compulsory
+            self.reporter.done("Stopped without shipping. See factory-logs for what happened.")
+            self.state.set(status="done", now="Stopped without shipping")
 
     def after_first_ship(self):
-        if self.shipped_once or not self.cfg.get("done_after_first_ship", True):
+        if self.shipped_once or not self.shipped_any or not self.cfg.get("done_after_first_ship", True):
             return
         self.shipped_once = True
         s = self.state.snapshot()
         self.reporter.heartbeat()
-        self.reporter.done(f"Shipped: {s['tests']['passed']} tests passing, {s['tests']['failed']} failing")
         self.state.set(status="done", now="Done. Still watching for new issues.")
+        self.reporter.done(f"Shipped: {s['tests']['passed']} tests passing, {s['tests']['failed']} failing")
 
     # ------------------------------------------------------------------ write-ups
     def _spec_md(self, job: dict, spec: dict) -> str:

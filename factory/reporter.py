@@ -28,6 +28,8 @@ class Reporter:
         self.interval = interval
         self.sent = deque()
         self.last_reply = None
+        self.finished = False  # once "done" is sent, never another status (a "working" would undo the finish time)
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         state.on_change(lambda kind: self.heartbeat(kind))
 
@@ -39,12 +41,13 @@ class Reporter:
         """POST one event. Returns the HTTP status, or None if it did not go out."""
         if not self.enabled:
             return None
-        now = time.time()
-        while self.sent and now - self.sent[0] > 60:
-            self.sent.popleft()
-        if len(self.sent) >= 25 and event.get("type") not in ("done", "pipeline"):
-            return None  # keep head-room under the 30/min limit
-        self.sent.append(now)
+        with self._lock:  # the timer thread and the main loop both send
+            now = time.time()
+            while self.sent and now - self.sent[0] > 60:
+                self.sent.popleft()
+            if len(self.sent) >= 25 and event.get("type") not in ("done", "pipeline"):
+                return None  # keep head-room under the 30/min limit
+            self.sent.append(now)
         try:
             body = json.dumps(event).encode()
             if len(body) > 32_000:
@@ -75,6 +78,8 @@ class Reporter:
         return self.send({"type": "pipeline", "stages": s["stages"], "stage": s["stage"]})
 
     def heartbeat(self, kind: str = "heartbeat"):
+        if self.finished:
+            return None
         s = self.state.snapshot()
         event = {
             "type": "stage_change" if kind == "stage_change" else "heartbeat",
@@ -94,6 +99,7 @@ class Reporter:
         return self.send(event)
 
     def done(self, message: str):
+        self.finished = True  # set first, so the timer thread cannot slip a "working" in after it
         s = self.state.snapshot()
         event = {"type": "done", "status": "done", "message": message[:200], "usage": self._usage(s),
                  "tests": s["tests"], "human_interventions": s["human_interventions"]}

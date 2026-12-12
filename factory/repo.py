@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 from pathlib import Path
 
-from .util import run, tail
+from .util import SECRET_ENV, run, tail
 
 SKIP_DIRS = {"node_modules", ".git", "dist", "build", ".turbo", ".next", "coverage", "factory-logs", ".loomline"}
 
@@ -15,6 +17,8 @@ SECRET_PATTERNS = [
     (r"\bgh[pousr]_[A-Za-z0-9]{30,}\b", "GitHub token"),
     (r"\bsk-[A-Za-z0-9_\-]{20,}\b", "API key"),
     (r"\bft_[A-Za-z0-9]{12,}\b", "Factory Floor token"),
+    (r"\bllm_[A-Za-z0-9]{20,}\b", "event model token"),
+    (r"\bgithub_pat_[A-Za-z0-9_]{30,}\b", "GitHub token"),
     (r"_authToken\s*=\s*\S+", "npm registry token"),
     (r"(?i)(password|secret|api[_-]?key)\s*[:=]\s*['\"][^'\"\s]{8,}['\"]", "hard-coded secret"),
 ]
@@ -47,13 +51,19 @@ class Repo:
         self.git("add -A")
         msg_file = self.path / ".git" / "LOOMLINE_COMMIT_MSG"
         msg_file.write_text(message + "\n")
-        code, _ = self.git(f"commit -q -F {json.dumps(str(msg_file))}")
+        code, _ = self.git(f"commit -q -F {shlex.quote(str(msg_file))}")
         return code == 0
 
     def push(self) -> tuple[int, str]:
         branch = self.git_cfg.get("branch", "main")
-        self.git(f"pull --rebase -q origin {branch}")
+        code, out = self.git(f"pull --rebase -q origin {branch}")
+        if code != 0:
+            self.git("rebase --abort")  # never stay half-way through a rebase
+            return code, "pull --rebase failed, push skipped:\n" + out
         return self.git(f"push -q origin HEAD:{branch}")
+
+    def head(self) -> str:
+        return self.git("rev-parse HEAD")[1].strip()
 
     def remote_slug(self) -> str:
         _, url = self.git("remote get-url origin")
@@ -142,9 +152,16 @@ class Repo:
             if not p.is_file() or p.stat().st_size > 500_000 or "factory-logs" in f:
                 continue
             text = p.read_text(errors="replace")
+            is_test = bool(re.search(r"\.(test|spec)\.|/e2e/|__tests__|fixtures?/", f"/{f}"))
             for pattern, label in SECRET_PATTERNS:
+                if is_test and label == "hard-coded secret":
+                    continue  # test passwords like "Passw0rd123" are normal in tests
                 if re.search(pattern, text):
                     findings.append(f"{f}: possible {label}")
+            for key in SECRET_ENV:
+                value = os.environ.get(key, "")
+                if len(value) >= 8 and value in text:
+                    findings.append(f"{f}: holds the value of {key}")
         if any(Path(f).name in (".env", ".npmrc") for f in files):
             findings.append("a .env or .npmrc file is staged")
         return findings
@@ -158,18 +175,21 @@ def strip_ansi(text: str) -> str:
 
 
 def count_tests(output: str) -> tuple[int, int]:
-    """Sum Vitest / Playwright summaries: 'Tests  3 failed | 41 passed (44)' or '12 passed'."""
-    passed = failed = 0
+    """Sum Vitest / Playwright summaries: 'Tests  3 failed | 41 passed (44)' or '12 passed'. Lines may carry a
+    pnpm prefix ('apps/api test:'). A test file that fails to load counts as a failure even with 0 tests."""
+    passed = failed = files_failed = 0
     output = strip_ansi(output)  # test runners colour their summary when they think a terminal is watching
     for line in output.splitlines():
-        if "Test Files" in line:
+        if re.search(r"(^|[\s:|])Test Files\s", line):
+            m = re.search(r"(\d+) failed", line)
+            files_failed += int(m.group(1)) if m else 0
             continue
-        if re.match(r"^\s*Tests\s", line) or re.match(r"^\s*\d+ (passed|failed)", line):
+        if re.search(r"(^|[\s:|])Tests\s", line) or re.match(r"^(\S+ \S+:)?\s*\d+ (passed|failed)", line):
             p = re.search(r"(\d+) passed", line)
             f = re.search(r"(\d+) failed", line)
             passed += int(p.group(1)) if p else 0
             failed += int(f.group(1)) if f else 0
-    return passed, failed
+    return passed, max(failed, files_failed)
 
 
 def failure_digest(output: str) -> str:

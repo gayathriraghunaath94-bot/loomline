@@ -124,7 +124,7 @@ def cmd_run(args):
     cfg = _cfg(args)
     run_dir = ROOT / "runs" / time.strftime("%Y%m%d-%H%M%S")
     state = State(run_dir, STAGES)
-    if args.no_report or cfg.get("report") is False:
+    if getattr(args, "no_report", False) or cfg.get("report") is False:
         reporter = Reporter("", "", state)  # practice: nothing reaches the big screen, so no early "done"
         print("Big screen: off for this run (practice)")
     else:
@@ -171,6 +171,7 @@ def cmd_rehearse(args):
     args.config = str(ROOT / "config" / "rehearsal.json")
     args.problem = str(ROOT / "workspace" / "rehearsal-app" / "PROBLEM.md")
     args.no_watch, args.restart = True, False
+    args.no_report = True  # a rehearsal must never reach the real big screen
     return cmd_run(args)
 
 

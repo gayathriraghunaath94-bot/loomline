@@ -1,0 +1,174 @@
+"""The rules that cost points if broken: never 'working' after 'done', never ship code that breaks the app,
+never change an existing test, checkers cannot change what ships, secrets stay out of agents' reach.
+
+Run:  python3 -m unittest tests.test_safety -v
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from factory.config import DEFAULTS, STAGES  # noqa: E402
+from factory.pipeline import Line  # noqa: E402
+from factory.repo import Repo, count_tests  # noqa: E402
+from factory.reporter import Reporter  # noqa: E402
+from factory.state import State  # noqa: E402
+from factory.util import extract_json, run  # noqa: E402
+
+
+class Floor(BaseHTTPRequestHandler):
+    got = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        Floor.got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(202)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+
+def git_repo() -> Path:
+    work = Path(tempfile.mkdtemp())
+    for args in (["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"]):
+        subprocess.run(["git", *args], cwd=work, check=True)
+    (work / "src").mkdir()
+    (work / "src" / "app.ts").write_text("export const a = 1;\n")
+    (work / "src" / "app.test.ts").write_text("it('a', () => {});\n")
+    (work / "src" / "b.spec.ts").write_text("it('b', () => {});\n")
+    subprocess.run(["git", "add", "."], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-qm", "start"], cwd=work, check=True)
+    return work
+
+
+def make_line(work: Path) -> Line:
+    cfg = json.loads(json.dumps(DEFAULTS))
+    cfg.update(workspace=str(work), max_build_rounds=2)
+    run_dir = Path(tempfile.mkdtemp())
+    state = State(run_dir, STAGES)
+    return Line(cfg, state, Reporter("", "", state), run_dir)
+
+
+class ReporterAfterDone(unittest.TestCase):
+    def test_nothing_working_after_done(self):
+        Floor.got.clear()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Floor)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            state = State(Path(tempfile.mkdtemp()), STAGES)
+            r = Reporter(f"http://127.0.0.1:{server.server_address[1]}", "ft_test", state)
+            r.heartbeat()
+            r.done("Shipped")
+            state.set(status="working", stage="build")  # a new GitHub issue starts after done
+            r.heartbeat()
+            kinds = [e["type"] for e in Floor.got]
+            self.assertEqual(kinds, ["heartbeat", "done"])
+        finally:
+            server.shutdown()
+
+
+class ShipOnlySafeWork(unittest.TestCase):
+    def stub(self, safe: bool, acceptance_ok: bool):
+        line = make_line(git_repo())
+        calls = {"ship": [], "clean": 0}
+        line.intake = lambda job, log_dir: {}
+        line.blueprint = lambda job, spec, log_dir: {"tasks": []}
+        line.seal_tests = lambda spec, log_dir, sealed_dir: []
+        line.build = lambda *a: None
+
+        def verify(sealed, sealed_dir):
+            line.safe, line.acceptance_ok = safe, acceptance_ok
+            return False, "checks fail"
+        line.verify = verify
+        line.clean_tree = lambda: calls.__setitem__("clean", calls["clean"] + 1)
+        line.ship = lambda *a, **k: calls["ship"].append(k) or True
+        return line, calls
+
+    def test_breaking_work_is_never_shipped(self):
+        line, calls = self.stub(safe=False, acceptance_ok=False)
+        self.assertFalse(line.run_job({"title": "x", "body": "x"}))
+        self.assertEqual(calls["ship"], [])
+        self.assertGreaterEqual(calls["clean"], 1)
+
+    def test_failing_acceptance_tests_are_not_committed(self):
+        line, calls = self.stub(safe=True, acceptance_ok=False)
+        self.assertTrue(line.run_job({"title": "x", "body": "x"}))
+        self.assertEqual(calls["ship"], [{"with_tests": False}])
+
+    def test_a_crashing_job_does_not_stop_the_factory(self):
+        line, _ = self.stub(safe=True, acceptance_ok=True)
+        line.intake = lambda job, log_dir: (_ for _ in ()).throw(ValueError("bad reply"))
+        self.assertFalse(line.safe_job({"title": "x", "body": "x"}))
+        self.assertIn("Job failed: ValueError", (line.run_dir / "events.log").read_text())
+
+
+class ExistingTestsAndCheckers(unittest.TestCase):
+    def test_existing_tests_are_put_back(self):
+        work = git_repo()
+        line = make_line(work)
+        (work / "src" / "app.test.ts").write_text("it.skip('a', () => {});\n")
+        (work / "src" / "b.spec.ts").unlink()
+        (work / "src" / "new.test.ts").write_text("it('new', () => {});\n")
+        restored = line.protect_existing_tests([])
+        self.assertEqual(sorted(restored), ["src/app.test.ts", "src/b.spec.ts"])
+        self.assertEqual((work / "src" / "app.test.ts").read_text(), "it('a', () => {});\n")
+        self.assertTrue((work / "src" / "b.spec.ts").exists())
+        self.assertTrue((work / "src" / "new.test.ts").exists())  # the builder's own new tests stay
+
+    def test_a_checker_commit_is_dropped_and_work_kept(self):
+        work = git_repo()
+        line = make_line(work)
+        start = line.repo.head()
+        (work / "src" / "app.ts").write_text("export const a = 2;\n")  # the builder's work
+        (work / "factory-logs").mkdir()
+        (work / "factory-logs" / "note.md").write_text("log")
+        line.snapshot_work()
+        (work / "src" / "app.ts").write_text("export const a = 3;\n")  # a checker edits and commits
+        subprocess.run(["git", "commit", "-qam", "sneaky"], cwd=work, check=True)
+        line.clean_reviewer_edits()
+        self.assertEqual(line.repo.head(), start)
+        self.assertEqual((work / "src" / "app.ts").read_text(), "export const a = 2;\n")
+        self.assertTrue((work / "factory-logs" / "note.md").exists())
+
+
+class Helpers(unittest.TestCase):
+    def test_extract_json_keeps_the_outer_object(self):
+        self.assertEqual(extract_json('{"tasks":[{"id":1},{"id":2}]}'), {"tasks": [{"id": 1}, {"id": 2}]})
+        self.assertEqual(extract_json('see { this } then {"approve": false}'), {"approve": False})
+
+    def test_count_tests_edge_cases(self):
+        self.assertEqual(count_tests(" Test Files  1 failed | 1 passed (2)\n      Tests  3 passed (3)\n"), (3, 1))
+        self.assertEqual(count_tests("apps/api test:       Tests  3 passed (3)\n"), (3, 0))
+
+    def test_secrets_are_hidden_from_commands(self):
+        os.environ["GITHUB_TOKEN"] = "github_pat_should_not_leak_1234567890"
+        try:
+            code, out = run("echo [$GITHUB_TOKEN]", Path("."))
+            self.assertEqual(out.strip(), "[]")
+        finally:
+            del os.environ["GITHUB_TOKEN"]
+
+    def test_timeout_stops_everything_it_started(self):
+        code, _ = run("sleep 30 & sleep 30", Path("."), timeout=1)
+        self.assertEqual(code, 124)
+
+    def test_secret_scan(self):
+        work = git_repo()
+        (work / "src" / "login.test.ts").write_text('const password = "Passw0rd123";\n')
+        (work / "src" / "cfg.ts").write_text('const k = "llm_abcdefabcdefabcdefabcdef1234";\n')
+        found = Repo(work, {}).secret_scan(["src/login.test.ts", "src/cfg.ts"])
+        self.assertEqual(len(found), 1)
+        self.assertIn("cfg.ts", found[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

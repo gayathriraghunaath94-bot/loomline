@@ -57,7 +57,10 @@ class State:
             self._save()
         if notify:
             for fn in self._listeners:
-                fn(notify)
+                try:
+                    fn(notify)
+                except Exception:  # noqa: BLE001 - a reporting problem must never stop the factory
+                    pass
 
     def bump(self, key: str, by: int = 1):
         with self._lock:
